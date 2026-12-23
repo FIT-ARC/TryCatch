@@ -10,9 +10,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # 3.47.5 ships a matched engine/impellerc pair (shader bundle format v2),
-  # verified on-device for the flutter_scene GPU path.
-  FLUTTER_VERSION: "3.47.5"
+  # Keep the SDK and impellerc paired for flutter_scene shader builds.
+  FLUTTER_VERSION: "3.50.4"
 
 jobs:
   analyze-test:
@@ -27,6 +26,11 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libgtk-3-dev libx11-dev libxi-dev
 
       - name: Install dependencies
         run: |

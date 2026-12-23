@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:serial/serial.dart';
 
 import './waiting_for_data.dart';

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serial/serial.dart';
@@ -428,7 +428,8 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(
+          child: MaterialApp(
+            theme: ThemeData(splashFactory: InkSplash.splashFactory),
             home: Scaffold(body: SettingsScreen()),
           ),
         ),
@@ -458,9 +459,10 @@ void main() {
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       await tester.pumpWidget(
-        const ProviderScope(
+        ProviderScope(
           child: MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
+            theme: ThemeData(splashFactory: InkSplash.splashFactory),
+            home: const Scaffold(body: SettingsScreen()),
           ),
         ),
       );
@@ -501,9 +503,10 @@ void main() {
         }),
       });
       await tester.pumpWidget(
-        const ProviderScope(
+        ProviderScope(
           child: MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
+            theme: ThemeData(splashFactory: InkSplash.splashFactory),
+            home: const Scaffold(body: SettingsScreen()),
           ),
         ),
       );
@@ -540,8 +543,9 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
+          child: MaterialApp(
+            theme: ThemeData(splashFactory: InkSplash.splashFactory),
+            home: const Scaffold(body: SettingsScreen()),
           ),
         ),
       );
@@ -586,8 +590,9 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
+          child: MaterialApp(
+            theme: ThemeData(splashFactory: InkSplash.splashFactory),
+            home: const Scaffold(body: SettingsScreen()),
           ),
         ),
       );

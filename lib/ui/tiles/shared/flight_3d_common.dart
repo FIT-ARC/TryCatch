@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 // `Colors` collides with material's — material's wins here.
 import 'package:vector_math/vector_math_64.dart' hide Colors;
 

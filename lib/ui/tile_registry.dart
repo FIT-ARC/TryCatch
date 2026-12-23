@@ -1,6 +1,6 @@
 import '../state/tile_constraints.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import './tiles/acceleration_chart_tile.dart';
 import './tiles/acceleration_value_tile.dart';

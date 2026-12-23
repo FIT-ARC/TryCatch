@@ -3,7 +3,7 @@ import '../../core/flight_peaks.dart';
 export '../../core/flight_peaks.dart';
 
 import 'package:dead_reckoning/dead_reckoning.dart' show haversineDistanceM;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:serial/serial.dart';
 

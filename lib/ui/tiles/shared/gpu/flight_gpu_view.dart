@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart' show compute;
 
 import '../../../../foundation/async_gate.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_scene/scene.dart' as fs;
 import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vector_math/vector_math_64.dart' as vm64;
@@ -327,8 +327,8 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
   /// directions, so a dense polyline reads as one line instead of a dashed
   /// set of butt-jointed quads (the old per-segment batch). The strip is
   /// rebuilt when the trail content (points move when the replay smoothing
-  /// toggle flips) or the width bucket changes, and re-aimed at the camera
-  /// every frame via [updateForCamera]. Positions are x-negated (mirrored
+  /// toggle flips) or the width bucket changes. The renderer aligns it with
+  /// the camera. Positions are x-negated (mirrored
   /// frame, see `_engineCamera`); the node lives outside the mirroring root
   /// like the grid.
   void _ensureTrailLines(FlightScene scene, double camDist) {
@@ -717,9 +717,6 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
         _ensureTrailLines(scene, camDist);
         _ensureDropLine(scene, meshAnchor, display.surfaceY, camDist);
         final engineCamera = _engineCamera(clamped);
-        // The strip is view-dependent: re-aim it at the live camera every
-        // frame (cheap CPU expansion over ≤400 points, GPU buffers reused).
-        _trailLines?.updateForCamera(engineCamera, size);
 
         // Meshes render under the mirroring root (paired with the mirrored
         // camera, see `_engineCamera`). The camera-facing line ribbons would

@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dead_reckoning/dead_reckoning.dart' show DeadReckoningPosition;
 import 'package:serial/serial.dart';
+import 'package:trycatch/core/format.dart';
 import 'package:trycatch/core/ring_buffer.dart';
 import 'package:trycatch/state/replay_controller.dart';
 import 'package:trycatch/state/telemetry_store.dart';
@@ -45,12 +46,27 @@ void main() {
     }
 
     testWidgets('live rows show ticking ages', (tester) async {
-      final eventAtMs = DateTime.now().millisecondsSinceEpoch - 12345;
+      const initialAgeMs = 12345;
+      final eventAtMs = DateTime.now().millisecondsSinceEpoch - initialAgeMs;
       await pumpTile(tester, store: () => _LiveStore(eventAtMs));
 
       expect(find.text('Launch'), findsOneWidget);
       expect(find.text('ARMED → ASCENT'), findsOneWidget);
-      expect(find.text('12 s ago'), findsOneWidget);
+      final maxAgeMs = DateTime.now().millisecondsSinceEpoch - eventAtMs;
+      final expectedAges = {
+        for (
+          var seconds = initialAgeMs ~/ 1000;
+          seconds <= maxAgeMs ~/ 1000;
+          seconds++
+        )
+          formatAgoMs(seconds * 1000),
+      };
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is Text && expectedAges.contains(widget.data),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets('live waits for data', (tester) async {

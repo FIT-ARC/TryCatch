@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trycatch/state/toast_store.dart';
@@ -38,8 +38,9 @@ Future<ProviderContainer> _pumpLiveOverlay(WidgetTester tester) async {
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: const MaterialApp(
-        home: Scaffold(
+      child: MaterialApp(
+        theme: ThemeData(splashFactory: InkSplash.splashFactory),
+        home: const Scaffold(
           body: Stack(children: [ToastOverlay()]),
         ),
       ),

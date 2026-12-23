@@ -5,7 +5,7 @@ import 'package:serial/serial.dart' show TelemetryFrame;
 import '../../foundation/time/decimation.dart';
 
 import 'package:flutter/gestures.dart' show PointerPanZoomUpdateEvent;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -52,7 +52,10 @@ class _MapWidgetState extends ConsumerState<MapTile> {
 
   static final _satelliteTiles = buildSatelliteLayer();
 
+  static const _scrollZoom = SnapScrollZoomOptions();
+
   static const _interactionOptions = InteractionOptions(
+    scrollZoomOptions: _scrollZoom,
     flags:
         InteractiveFlag.drag |
         InteractiveFlag.scrollWheelZoom |
@@ -246,11 +249,10 @@ class _MapWidgetState extends ConsumerState<MapTile> {
     if (dy == 0) return;
     try {
       final camera = _mapController.camera;
-      final newZoom =
-          (camera.zoom - dy * _interactionOptions.scrollWheelVelocity).clamp(
-            3.0,
-            19.0,
-          );
+      final newZoom = (camera.zoom - dy * _scrollZoom.zoomRate).clamp(
+        3.0,
+        19.0,
+      );
       _zoom = newZoom;
       _mapController.move(
         camera.focusedZoomCenter(event.localPosition, newZoom),

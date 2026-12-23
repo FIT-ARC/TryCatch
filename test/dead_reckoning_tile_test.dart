@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -90,6 +90,7 @@ Future<void> _pump(
         effectiveLaunchSiteProvider.overrideWith((ref) => site),
       ],
       child: MaterialApp(
+        theme: ThemeData(splashFactory: InkSplash.splashFactory),
         home: Scaffold(
           body: SizedBox(width: 400, height: 300, child: tile),
         ),

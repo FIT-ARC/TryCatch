@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,7 +14,10 @@ void main() {
   Future<void> pumpDashboard(WidgetTester tester) async {
     await tester.pumpWidget(
       ProviderScope(
-        child: MaterialApp(home: Scaffold(body: DashboardScreen())),
+        child: MaterialApp(
+          theme: ThemeData(splashFactory: InkSplash.splashFactory),
+          home: const Scaffold(body: DashboardScreen()),
+        ),
       ),
     );
     await tester.pumpAndSettle();

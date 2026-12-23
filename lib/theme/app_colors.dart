@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:serial/serial.dart';
 
 /// Concrete color palette: every color the app uses, in one place.

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../state/workspace_models.dart' show leafCameraModeKey;
 import '../tiles/shared/flight_3d_common.dart'

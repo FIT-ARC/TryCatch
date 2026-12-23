@@ -12,7 +12,7 @@ import 'dart:math' as math;
 import '../../../foundation/time/decimation.dart';
 
 import 'package:dead_reckoning/dead_reckoning.dart' show metresPerDegreeLat;
-import 'package:flutter/material.dart' show IconData, Icons;
+import 'package:material_ui/material_ui.dart' show IconData, Icons;
 import 'package:vector_math/vector_math_64.dart' hide Colors;
 import 'package:serial/serial.dart';
 

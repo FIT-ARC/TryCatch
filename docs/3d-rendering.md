@@ -126,5 +126,5 @@ Terrain processing runs off the UI thread and is cached per launch site:
   `fl_dart_project_set_enable_flutter_gpu(project, TRUE)`.
 * `flutter config --enable-native-assets` (shader bundles).
 * Impeller is the default desktop renderer on Flutter ≥ 3.47.
-* Flutter **3.47.5 (stable)**, Dart 3.13. The `flutter_gpu_shaders` build hook
+* Flutter **3.50.4 (stable)**, Dart 3.14. The `flutter_gpu_shaders` build hook
   recompiles bundles at build time with the SDK's `impellerc`.

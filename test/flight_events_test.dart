@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serial/serial.dart';
@@ -349,6 +349,7 @@ void main() {
         ProviderScope(
           overrides: [replayProvider.overrideWith(() => stub)],
           child: MaterialApp(
+            theme: ThemeData(splashFactory: InkSplash.splashFactory),
             home: Scaffold(
               body: SizedBox(
                 width: width,

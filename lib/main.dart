@@ -1,14 +1,17 @@
+// The compatibility API can resolve the hidden Windows runner at startup.
+// ignore_for_file: deprecated_member_use
+
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 // tray_manager 0.6+ native API (one TrayIcon object per icon, sync
 // setters, per-item click listeners). Imported with a prefix: its Image,
 // Menu and MenuItem clash with Flutter's widgets.
 import 'package:tray_manager/tray_manager.dart' as tray;
-import 'package:window_manager/window_manager.dart';
+import 'package:window_manager/legacy.dart';
 
 import './core/app_config.dart';
 import './foundation/app_log.dart';
