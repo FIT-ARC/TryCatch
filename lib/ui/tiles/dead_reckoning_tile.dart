@@ -3,15 +3,27 @@ import '../../state/connector_provider.dart';
 import 'package:dead_reckoning/dead_reckoning.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:serial/serial.dart' show TelemetryField, TelemetryFrame;
+import 'package:serial/serial.dart'
+    show TelemetryField, TelemetryFrame, Vehicle;
 
 import '../../core/format.dart';
+import '../../core/dead_reckoning_adapter.dart';
+import '../../foundation/time/time_series.dart';
+import '../../state/launch_site_store.dart' show LaunchSite;
+import '../../state/vehicle_frames_provider.dart';
 import '../../state/replay_controller.dart';
 import '../../state/telemetry_store.dart';
 import '../components/connector_gate.dart';
 import '../../theme/app_colors.dart';
 import '../components/position_readout.dart';
 import '../components/waiting_for_data.dart';
+
+final _deadReckoningClock = StreamProvider.autoDispose<int>(
+  (ref) => Stream.periodic(
+    const Duration(milliseconds: TelemetryStore.deadReckoningUpdateIntervalMs),
+    (_) => DateTime.now().millisecondsSinceEpoch,
+  ),
+);
 
 /// Dead-reckoning estimate panel: the ground-side gap filler that bridges
 /// GPS / link outages by projecting the last packet forward (velocity +
@@ -59,25 +71,86 @@ class DeadReckoningTile extends ConsumerWidget {
       );
     }
 
-    // Dead reckoning extrapolates from GPS fixes — a connector without
-    // GPS can never produce an estimate.
-    final unsupported = ref
-        .watch(activeConnectorProvider)
-        .unsupportedPlaceholder(TelemetryField.gpsPosition);
-    if (unsupported != null) return unsupported;
-
-    final state = ref.watch(telemetryStoreProvider);
-    final latest = state.latest;
+    final connector = ref.watch(activeConnectorProvider);
+    final vehicles = connector.mission.vehicles;
+    final sources = vehicles.where(
+      (vehicle) =>
+          vehicle.properties.contains(TelemetryField.gpsPosition) &&
+          vehicle.properties.any(
+            const {
+              TelemetryField.velocityHorizontal,
+              TelemetryField.velocityVertical,
+            }.contains,
+          ),
+    );
+    if (sources.isEmpty) {
+      return connector.unsupportedPlaceholder(TelemetryField.gpsPosition)!;
+    }
     final site = ref.watch(effectiveLaunchSiteProvider);
+    final nowMs =
+        ref.watch(_deadReckoningClock).value ??
+        DateTime.now().millisecondsSinceEpoch;
+    final panels = [
+      for (final vehicle in sources)
+        (
+          vehicle: vehicle,
+          frames: ref.watch(vehicleFramesProvider(vehicle.id)),
+        ),
+    ];
+    Widget readout(int index) {
+      final panel = panels[index];
+      final frames = panel.frames;
+      final latest = frames.lastOrNull;
+      final DeadReckoningPosition? position;
+      if (panel.vehicle.id == vehicles.first.id) {
+        position = ref.watch(
+          telemetryStoreProvider.select((state) => state.deadReckoning),
+        );
+      } else if (latest != null &&
+          latest.gpsHasFix &&
+          (latest.hasValue(TelemetryField.velocityHorizontal) ||
+              latest.hasValue(TelemetryField.velocityVertical))) {
+        position = projectDeadReckoning(
+          last: deadReckoningSampleFromFrame(latest),
+          elapsedS: (nowMs - latest.receivedAtMs).clamp(0, 3000) / 1000,
+        );
+      } else {
+        position = null;
+      }
+      return _readout(
+        frames,
+        latest,
+        position,
+        nowMs,
+        site,
+        vehicle: panels.length > 1 ? panel.vehicle : null,
+      );
+    }
 
+    if (panels.length == 1) return readout(0);
+    return Row(
+      children: [
+        for (var index = 0; index < panels.length; index++)
+          Expanded(child: readout(index)),
+      ],
+    );
+  }
+
+  Widget _readout(
+    TimeSeries<TelemetryFrame> frames,
+    TelemetryFrame? latest,
+    DeadReckoningPosition? deadReckoning,
+    int nowMs,
+    LaunchSite? site, {
+    Vehicle? vehicle,
+  }) {
     if (latest == null) {
       return Center(child: WaitingForData());
     }
 
     // Packet loss = the link itself is silent, not just the GPS fix.
     final linkStale =
-        DateTime.now().millisecondsSinceEpoch - latest.receivedAtMs >
-        TelemetryStore.deadReckoningStaleMs;
+        nowMs - latest.receivedAtMs > TelemetryStore.deadReckoningStaleMs;
 
     if (!linkStale) {
       return Center(
@@ -110,7 +183,6 @@ class DeadReckoningTile extends ConsumerWidget {
       );
     }
 
-    final deadReckoning = state.deadReckoning;
     if (deadReckoning == null) {
       return Center(
         child: WaitingForData(hint: 'Signal lost — no fix to project yet'),
@@ -132,7 +204,7 @@ class DeadReckoningTile extends ConsumerWidget {
     // (the latest frame itself usually has none — that is why the estimate
     // is showing). The 3D distance from it is what recovery walks.
     TelemetryFrame? lastFix;
-    for (final frame in state.history.toChronological().reversed) {
+    for (final frame in frames.toChronological().reversed) {
       if (frame.gpsHasFix) {
         lastFix = frame;
         break;
@@ -150,6 +222,8 @@ class DeadReckoningTile extends ConsumerWidget {
           );
 
     return PositionReadout(
+      vehicleName: vehicle?.node.name,
+      vehicleColor: vehicle == null ? null : Color(vehicle.colorArgb),
       coords: formatLatLon(deadReckoning.latitude, deadReckoning.longitude),
       copyText: formatLatLonPlain(
         deadReckoning.latitude,

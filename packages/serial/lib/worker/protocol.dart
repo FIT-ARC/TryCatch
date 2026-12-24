@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../constants.dart';
+import '../connectors/mission.dart';
 import '../telemetry/telemetry_frame.dart';
 
 // ─── Commands (UI → Serial Worker Isolate) ───────────────────────────────────
@@ -141,9 +142,13 @@ class ShutdownCompleteEvent extends SerialEvent {
   ShutdownCompleteEvent({this.error});
 }
 
-/// Emitted whenever the active connector decodes a [TelemetryFrame] from
-/// the bytestream. Raw bytes never leave the worker — the UI only deals in
-/// internal frames.
+/// A complete reception from the active connector.
+class MissionPacketEvent extends SerialEvent {
+  final MissionPacket packet;
+  MissionPacketEvent(this.packet);
+}
+
+/// Primary vehicle snapshot for specialized flight views.
 class PacketReceivedEvent extends SerialEvent {
   final TelemetryFrame frame;
   PacketReceivedEvent(this.frame);

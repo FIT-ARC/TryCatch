@@ -1,19 +1,12 @@
-/// Plug-n-play telemetry connector interface.
+/// Mission configuration and serial codec contracts.
 ///
-/// A connector owns one rocket link format end to end: framing a raw
-/// bytestream into the shared internal [TelemetryFrame], the FSM states the
-/// rocket reports, the uplink commands it accepts, the flight events derived
-/// from its state transitions, and which internal fields it actually
-/// populates (so the UI can tell "no data yet" apart from "this connector
-/// never provides this").
-///
-/// Raw bytes never leave the `serial` package: the worker parses with the
-/// selected connector and only decoded [TelemetryFrame]s reach the UI.
-/// Concrete connectors live next to this file (see `mock_connector.dart`);
-/// every available connector is listed in `registry.dart`.
+/// Connectors declare the vehicles and downlink topology, decode received
+/// serial chunks into mission packets, and encode vehicle commands.
 library;
 
 import 'dart:typed_data';
+
+import 'mission.dart';
 
 import '../telemetry/rocket_commands.dart' show UplinkDescription;
 import '../telemetry/telemetry_frame.dart';
@@ -49,9 +42,6 @@ enum TelemetryField {
   /// Battery voltage.
   battery,
 
-  /// Hall breakaway sensor.
-  hall,
-
   /// FSM state id.
   fsm,
 }
@@ -61,7 +51,9 @@ class FieldCapabilities {
   /// Fields this connector fills from the wire.
   final Set<TelemetryField> fields;
 
-  const FieldCapabilities(this.fields);
+  final bool hallSensor;
+
+  const FieldCapabilities(this.fields, {this.hallSensor = false});
 
   /// A connector that populates the whole internal frame.
   static const FieldCapabilities all = FieldCapabilities({
@@ -73,9 +65,8 @@ class FieldCapabilities {
     TelemetryField.gyro,
     TelemetryField.attitude,
     TelemetryField.battery,
-    TelemetryField.hall,
     TelemetryField.fsm,
-  });
+  }, hallSensor: true);
 
   /// Whether [field] carries live values on this connector.
   bool supports(TelemetryField field) => fields.contains(field);
@@ -207,14 +198,17 @@ class ConnectorEventDef {
     yield* additionalTransitions;
   }
 
-  bool matches(int fromStateId, int toStateId) => transitions.any((t) =>
-      t.fromStateId == fromStateId && t.toStateId == toStateId);
+  bool matches(int fromStateId, int toStateId) => transitions.any(
+    (t) => t.fromStateId == fromStateId && t.toStateId == toStateId,
+  );
 
   /// Human-readable subtitle for the transition that actually fired, e.g.
   /// `Armed → Ascent`.
   String transitionLabel(
-          String Function(int id) labelFor, int fromStateId, int toStateId) =>
-      '${labelFor(fromStateId)} → ${labelFor(toStateId)}';
+    String Function(int id) labelFor,
+    int fromStateId,
+    int toStateId,
+  ) => '${labelFor(fromStateId)} → ${labelFor(toStateId)}';
 }
 
 /// Stateful bytestream → internal-frame parser owned by a connector.
@@ -254,13 +248,58 @@ abstract class ConnectorStreamParser {
   int get crcErrorBytes;
 }
 
-/// Plug-n-play telemetry connector: one rocket link format.
-///
-/// Implementations provide framing + state/command/event vocabularies +
-/// capabilities; the shared [TelemetryFrame] is the only thing that leaves
-/// the package.
+/// Mission definition and serial protocol for one connected receiver.
 abstract class TelemetryConnector {
   const TelemetryConnector();
+
+  Mission get mission => Mission(
+    vehicles: [
+      Vehicle(
+        node: (
+          id: 'rocket',
+          name: displayName,
+          icon: 'rocket',
+          sources: const {},
+        ),
+        model: VehicleModel.rocket,
+        properties: capabilities.fields,
+        customProperties: [if (capabilities.hallSensor) CustomProperty.hall],
+        states: states,
+        events: events,
+        commands: commands,
+      ),
+    ],
+  );
+
+  List<MissionPacket> decodePackets(
+    ConnectorStreamParser parser,
+    Uint8List chunk, {
+    int? timestampMs,
+  }) {
+    final vehicle = mission.vehicles.first;
+    return [
+      for (final frame in parser.feed(chunk, timestampMs: timestampMs))
+        MissionPacket(
+          receivedAtMs: frame.receivedAtMs,
+          data: {vehicle.id: VehicleUpdate.fromFrame(frame, capabilities)},
+          trace: [(from: vehicle.id, to: Mission.receiverId, rssiDbm: null)],
+        ),
+    ];
+  }
+
+  /// Encodes a command for a vehicle using the receiver's uplink protocol.
+  List<int>? encodeCommand(String vehicleId, String commandId) {
+    for (final vehicle in mission.vehicles) {
+      if (vehicle.id != vehicleId) continue;
+      for (final command in vehicle.commands) {
+        if (command.id == commandId) return command.bytes;
+      }
+    }
+    return null;
+  }
+
+  List<int>? encodeStateRequest(String vehicleId, int stateId) =>
+      vehicleId == mission.vehicles.first.id ? bytesForState(stateId) : null;
 
   /// Stable id stamped into recording headers (e.g. `'mock'`).
   String get id;
@@ -305,6 +344,26 @@ abstract class TelemetryConnector {
   /// Human-readable description of raw uplink bytes (command log tiles),
   /// resolved against this connector's catalog at display time.
   UplinkDescription describeCommand(List<int> bytes);
+
+  /// Returns the target when the connector can distinguish it from the bytes.
+  String? commandTarget(List<int> bytes) {
+    final vehicles = mission.vehicles;
+    if (vehicles.length == 1) return vehicles.first.id;
+    String? target;
+    for (final vehicle in vehicles) {
+      for (final command in vehicle.commands) {
+        final encoded = encodeCommand(vehicle.id, command.id);
+        if (encoded == null || encoded.length != bytes.length) continue;
+        if (!Iterable<int>.generate(bytes.length)
+            .every((i) => encoded[i] == bytes[i])) {
+          continue;
+        }
+        if (target != null && target != vehicle.id) return null;
+        target = vehicle.id;
+      }
+    }
+    return target;
+  }
 
   /// Flight milestones derived from this connector's state transitions.
   List<ConnectorEventDef> get events;

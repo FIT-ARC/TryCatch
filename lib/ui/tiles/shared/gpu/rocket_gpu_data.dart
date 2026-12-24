@@ -49,13 +49,59 @@ class _GpuFace {
 /// render the airframe under a mirroring root node whose reversed winding
 /// the engine encoder compensates, so culling behaves exactly as the mesh's
 /// own convention (see `FlightGpuView._engineCamera`).
-RocketGpuData buildRocketGpuData({
-  bool showNoseCone = true,
-}) {
+RocketGpuData buildRocketGpuData({bool showNoseCone = true}) {
   return _packFaces([
     for (final tri in RocketMesh.mesh(showNoseCone: showNoseCone))
       ..._emit(tri, Vector3.zero()),
   ]);
+}
+
+/// A satellite bus with two solar panels in its local attitude frame.
+RocketGpuData buildSatelliteGpuData() {
+  final faces = <_GpuFace>[];
+  void panel(Vector3 center, Vector3 u, Vector3 v, Color color) {
+    final a = center - u - v;
+    final b = center + u - v;
+    final c = center + u + v;
+    final d = center - u + v;
+    final n = u.cross(v).normalized();
+    faces.addAll([
+      _GpuFace(a, b, c, n, color),
+      _GpuFace(a, c, d, n, color),
+      _GpuFace(a, c, b, -n, color),
+      _GpuFace(a, d, c, -n, color),
+    ]);
+  }
+
+  const bus = Color(0xFFB7A789);
+  const solar = Color(0xFF2868A4);
+  for (final side in [-1.0, 1.0]) {
+    panel(
+      Vector3(0, 0, side * 0.18),
+      Vector3(0.22, 0, 0),
+      Vector3(0, 0.26, 0),
+      bus,
+    );
+    panel(
+      Vector3(0, side * 0.26, 0),
+      Vector3(0.22, 0, 0),
+      Vector3(0, 0, 0.18),
+      bus,
+    );
+    panel(
+      Vector3(side * 0.22, 0, 0),
+      Vector3(0, 0, 0.18),
+      Vector3(0, 0.26, 0),
+      bus,
+    );
+    panel(
+      Vector3(side * 0.54, 0, 0),
+      Vector3(0.32, 0, 0),
+      Vector3(0, 0.17, 0),
+      solar,
+    );
+  }
+  return _packFaces(faces);
 }
 
 /// Builds the parachute canopy in its own world-up frame: origin at the
@@ -102,11 +148,7 @@ RocketGpuData _packFaces(List<_GpuFace> faces) {
       colors[o + 3] = a;
     }
   }
-  return RocketGpuData(
-    positions: positions,
-    normals: normals,
-    colors: colors,
-  );
+  return RocketGpuData(positions: positions, normals: normals, colors: colors);
 }
 
 /// Emits [tri] shifted by [offset]: the face in the mesh's own winding, plus
@@ -117,8 +159,5 @@ List<_GpuFace> _emit(RocketMeshTri tri, Vector3 offset) {
   final c = tri.c + offset;
   final face = _GpuFace(a, b, c, tri.normal, tri.color);
   if (!tri.noCull) return [face];
-  return [
-    face,
-    _GpuFace(a, c, b, -tri.normal, tri.color),
-  ];
+  return [face, _GpuFace(a, c, b, -tri.normal, tri.color)];
 }

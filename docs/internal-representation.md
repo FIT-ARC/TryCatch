@@ -1,20 +1,26 @@
 # Internal Representation
 
-One struct flows through the app: `TelemetryFrame`
-([telemetry_frame.dart](../packages/serial/lib/telemetry/telemetry_frame.dart)).
-Every connector decodes its own wire format into it; raw bytes never leave
-`packages/serial`. All fields are SI units (metres, m/s, m/s², deg, V).
+Each connector declares a [mission](../packages/serial/lib/connectors/mission.dart)
+with ordered vehicles, relay nodes and an implicit serial receiver. A node declares
+its sources. The mission derives targets from those declarations. A vehicle
+also declares which sources it can relay and which properties and commands it owns.
 
-```mermaid
-flowchart LR
-    WIRE[wire bytes\nper-connector] --> CONN[connector parser]
-    CONN --> FRAME[TelemetryFrame\nSI units]
-    FRAME --> STORE[TelemetryStore.history]
-    FRAME --> DR[dead reckoning]
-    FRAME --> TILES[tiles / charts / 3D]
-    WIRE --> REC[TCR3 recording\nraw bytes]
-    REC --> CONN
-```
+A `MissionPacket` carries a receipt timestamp, sparse vehicle updates, and an
+observed trace. Each hop can carry an RSSI measurement in dBm. The trace is
+accepted as reported. Packets can carry only a trace. Each property receives a
+sample at the packet timestamp if it appears in the update. Omitted properties
+retain their last sample and its original timestamp.
+
+Live history is bounded per vehicle and property. Replay decodes the same packet
+contract using the timestamped raw serial chunks and the connector ID in the
+recording. Sent commands keep their timestamped raw bytes in the command log.
+Uplink dispatch supplies a vehicle ID and command ID to the connector.
+
+The specialized flight views use a `TelemetryFrame` projection of the first
+vehicle. It carries forward the last available property values and marks the
+ones sampled at the current timestamp so charts can show the corresponding
+observations. Hall sensor readings are declared as a custom property.
+The shipped default workspace configures its two custom tiles for that property.
 
 ## Position: lat, lon, relative altitude
 

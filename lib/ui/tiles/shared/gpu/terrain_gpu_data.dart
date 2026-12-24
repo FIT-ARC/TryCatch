@@ -225,9 +225,7 @@ TerrainGpuData buildTerrainGpuData({
   );
 }
 
-/// Tier Y offsets (m). With single-mesh atlas drawing, tiers blend in index
-/// order, so no vertical displacement is needed and the drape sits directly
-/// on the DEM surface everywhere.
+/// Atlas tiers share the DEM surface and blend in index order.
 const double padTierLift = 0.0;
 const double midTierLift = 0.0;
 const double outerTierLift = 0.0;
@@ -240,6 +238,7 @@ class TerrainAtlasTier {
   final int imageHeight;
   final double yOffset;
   final bool isPad;
+  final double opaqueRadius;
 
   const TerrainAtlasTier({
     required this.mesh,
@@ -247,6 +246,7 @@ class TerrainAtlasTier {
     required this.imageHeight,
     required this.yOffset,
     this.isPad = false,
+    this.opaqueRadius = 0,
   });
 }
 
@@ -319,7 +319,21 @@ TerrainAtlasGpuData buildTerrainAtlasGpuData({
   }
 
   final vertexCount = parts.fold(0, (sum, p) => sum + p.vertexCount);
-  final indexCount = parts.fold(0, (sum, p) => sum + p.indices.length);
+  // Fine imagery owns its opaque core. Coarse triangles intersecting the
+  // transition remain as backing for the fine tier's radial feather.
+  final tierIndices = [
+    for (var i = 0; i < parts.length; i++)
+      _withoutCoveredTriangles(
+        parts[i],
+        tiers
+            .skip(i + 1)
+            .fold(0.0, (radius, tier) => math.max(radius, tier.opaqueRadius)),
+      ),
+  ];
+  final indexCount = tierIndices.fold(
+    0,
+    (sum, indices) => sum + indices.length,
+  );
   final positions = Float32List(vertexCount * 3);
   final normals = Float32List(vertexCount * 3);
   final texCoords = Float32List(vertexCount * 2);
@@ -328,17 +342,18 @@ TerrainAtlasGpuData buildTerrainAtlasGpuData({
 
   var vertexFill = 0;
   var indexFill = 0;
-  for (final part in parts) {
+  for (final (tierIndex, part) in parts.indexed) {
+    final retained = tierIndices[tierIndex];
     final n = part.vertexCount;
     positions.setRange(vertexFill * 3, (vertexFill + n) * 3, part.positions);
     normals.setRange(vertexFill * 3, (vertexFill + n) * 3, part.normals);
     texCoords.setRange(vertexFill * 2, (vertexFill + n) * 2, part.texCoords);
     colors.setRange(vertexFill * 4, (vertexFill + n) * 4, part.colors);
-    for (var i = 0; i < part.indices.length; i++) {
-      indices[indexFill + i] = part.indices[i] + vertexFill;
+    for (var i = 0; i < retained.length; i++) {
+      indices[indexFill + i] = retained[i] + vertexFill;
     }
     vertexFill += n;
-    indexFill += part.indices.length;
+    indexFill += retained.length;
   }
 
   return TerrainAtlasGpuData(
@@ -350,4 +365,24 @@ TerrainAtlasGpuData buildTerrainAtlasGpuData({
     atlasWidth: atlasWidth,
     atlasHeight: atlasHeight,
   );
+}
+
+List<int> _withoutCoveredTriangles(TerrainGpuData tier, double radius) {
+  if (radius <= 0) return tier.indices;
+  final radiusSquared = radius * radius;
+  bool covered(int vertex) {
+    final x = tier.positions[vertex * 3];
+    final z = tier.positions[vertex * 3 + 2];
+    return x * x + z * z < radiusSquared;
+  }
+
+  final retained = <int>[];
+  for (var i = 0; i + 2 < tier.indices.length; i += 3) {
+    final a = tier.indices[i];
+    final b = tier.indices[i + 1];
+    final c = tier.indices[i + 2];
+    if (covered(a) && covered(b) && covered(c)) continue;
+    retained.addAll([a, b, c]);
+  }
+  return retained;
 }

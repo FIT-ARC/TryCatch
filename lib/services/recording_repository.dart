@@ -100,16 +100,19 @@ abstract final class RecordingRepository {
   ) {
     if (chunks.isEmpty) return null;
     final frames = <TelemetryFrame>[];
+    final packets = <MissionPacket>[];
     final profile = buildChannelProfile(
       chunks,
       connector: connector,
       onFrames: frames.addAll,
+      onPackets: packets.addAll,
     );
-    if (frames.isEmpty) return null;
+    if (packets.isEmpty) return null;
     return LoadedRecording(
       header: header,
       connector: connector,
       frames: frames,
+      packets: packets,
       channelProfile: profile,
       commands: commands,
     );
@@ -125,6 +128,7 @@ class LoadedRecording {
   /// Connector the recording was made with (from the header stamp).
   final TelemetryConnector connector;
   final List<TelemetryFrame> frames;
+  final List<MissionPacket> packets;
   final List<ChannelBin> channelProfile;
 
   /// Operator uplink attempts filed during the recording, oldest first.
@@ -135,6 +139,7 @@ class LoadedRecording {
     required this.header,
     required this.connector,
     required this.frames,
+    this.packets = const [],
     required this.channelProfile,
     this.commands = const [],
   });

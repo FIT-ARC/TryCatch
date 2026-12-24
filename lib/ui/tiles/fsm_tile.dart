@@ -60,7 +60,7 @@ class _FsmWidgetState extends ConsumerState<FsmTile> {
 
     final unsupported = connector.unsupportedPlaceholder(TelemetryField.fsm);
     if (unsupported != null) return unsupported;
-    if (latest == null) {
+    if (latest == null || !latest.hasValue(TelemetryField.fsm)) {
       return Center(child: WaitingForData());
     }
 
@@ -127,7 +127,10 @@ class _FsmWidgetState extends ConsumerState<FsmTile> {
         controller: _confirmation,
         enabled: enabled,
         onConfirm: () {
-          final bytes = connector.bytesForState(s.id);
+          final bytes = connector.encodeStateRequest(
+            connector.mission.vehicles.first.id,
+            s.id,
+          );
           return bytes != null &&
               ref
                   .read(serialConfigProvider.notifier)

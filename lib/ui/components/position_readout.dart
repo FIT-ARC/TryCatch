@@ -17,6 +17,8 @@ typedef PositionDetail = ({String text, String? tooltip});
 /// Narrow tiles scale the whole block down instead of clipping.
 class PositionReadout extends StatelessWidget {
   final String coords;
+  final String? vehicleName;
+  final Color? vehicleColor;
 
   /// When non-null, an icon copy button copies this (Google Maps format).
   final String? copyText;
@@ -36,16 +38,20 @@ class PositionReadout extends StatelessWidget {
   /// Optional second line under [details] (GPS fix status, or the
   /// dead-reckoning leg from the last known position).
   final PositionDetail? footer;
+  final Color? footerColor;
 
   const PositionReadout({
     super.key,
     required this.coords,
+    this.vehicleName,
+    this.vehicleColor,
     this.copyText,
     this.qrLatitude,
     this.qrLongitude,
     this.qrTitle = '',
     this.details = const [],
     this.footer,
+    this.footerColor,
   });
 
   @override
@@ -86,7 +92,7 @@ class PositionReadout extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: _lineStyle,
+                  style: _lineStyle.copyWith(color: footerColor),
                 )
               : Tooltip(
                   message: footer!.tooltip!,
@@ -95,7 +101,7 @@ class PositionReadout extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
-                    style: _lineStyle,
+                    style: _lineStyle.copyWith(color: footerColor),
                   ),
                 ),
         ],
@@ -113,18 +119,30 @@ class PositionReadout extends StatelessWidget {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.center,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: constraints.maxWidth),
-              child: stack,
-            ),
+            child: SizedBox(width: 270, child: stack),
           ),
         );
         // The actions overlay the corner instead of taking layout space,
         // so the text block centres in the tile's true middle.
-        if (!showActions) return centred;
+        if (!showActions && vehicleName == null) return centred;
         return Stack(
           children: [
             centred,
+            if (vehicleName case final name?)
+              Positioned(
+                top: 0,
+                left: 42,
+                right: 42,
+                height: 24,
+                child: Center(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.microLabel.copyWith(color: vehicleColor),
+                  ),
+                ),
+              ),
             Positioned(
               top: 0,
               right: 0,
@@ -171,9 +189,9 @@ class PositionReadout extends StatelessWidget {
         );
 
   TextStyle get _lineStyle => AppText.mono.copyWith(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        fontFeatures: const [FontFeature.tabularFigures()],
-        color: AppColors.mutedForeground,
-      );
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    fontFeatures: const [FontFeature.tabularFigures()],
+    color: AppColors.mutedForeground,
+  );
 }

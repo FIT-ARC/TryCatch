@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../state/replay_controller.dart';
 import '../../../state/telemetry_store.dart';
+import '../../../state/vehicle_frames_provider.dart';
 import './flight_scene_builder.dart';
 import './satellite_ground.dart';
 
@@ -140,12 +141,32 @@ mixin SatelliteTerrainState<T extends ConsumerStatefulWidget>
   /// rate while the provider ticks at 20 Hz).
   ({FlightScene scene, FlightAnchor anchor})? resolveTerrainScene({
     int? positionMsOverride,
+    String? vehicleId,
   }) {
-    final state = ref.watch(telemetryStoreProvider);
+    final primary = ref.watch(telemetryStoreProvider);
     final site = ref.watch(effectiveLaunchSiteProvider);
     final replay = ref.watch(replayRenderStateProvider);
     final connector = ref.watch(activeConnectorProvider);
-    if (state.latest == null) return null;
+    final secondary =
+        vehicleId != null && connector.mission.vehicles.first.id != vehicleId;
+    final frames = secondary
+        ? ref.watch(vehicleFramesProvider(vehicleId))
+        : primary.history;
+    final state = secondary
+        ? TelemetryState(
+            history: frames,
+            deadReckoningHistory: const [],
+            latest: frames.lastOrNull,
+          )
+        : primary;
+    final recorded = replay.isActive
+        ? secondary
+              ? ref.watch(replayVehicleFrameListProvider(vehicleId))
+              : replay.frames
+        : null;
+    if (state.latest == null && (recorded == null || recorded.isEmpty)) {
+      return null;
+    }
     final siteKey = site == null
         ? null
         : '${site.latitude},${site.longitude},${site.altitudeMsl}';
@@ -165,10 +186,13 @@ mixin SatelliteTerrainState<T extends ConsumerStatefulWidget>
     // configured site before that.
     final sceneSite = resolveSceneSite(site, _terrain?.dem);
     final FlightScene? scene;
-    if (replay.isActive && replay.frames.isNotEmpty) {
+    if (recorded != null && recorded.isNotEmpty) {
       scene = buildReplayScene(
-        frames: replay.frames,
-        positionMs: positionMsOverride ?? replay.positionMs,
+        frames: recorded,
+        positionMs:
+            (positionMsOverride ?? replay.positionMs) +
+            replay.timelineStartMs -
+            recorded.first.receivedAtMs,
         site: sceneSite,
         smoothingEnabled: replay.smoothingEnabled,
         connector: connector,

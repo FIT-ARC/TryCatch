@@ -1,3 +1,4 @@
+import 'vehicle_frames_provider.dart';
 import 'connector_provider.dart';
 import '../core/flight_peaks.dart';
 
@@ -67,6 +68,12 @@ class ReplayState {
   /// tiles pre-compute whole-flight bounds instead of rescaling while the
   /// replay progresses. Empty outside a replay.
   final List<TelemetryFrame> frames;
+  final List<MissionPacket> packets;
+
+  int get timelineStartMs =>
+      packets.firstOrNull?.receivedAtMs ??
+      frames.firstOrNull?.receivedAtMs ??
+      0;
 
   /// Launch site read from the recording header (`null` when the header
   /// carries none). Visuals anchor to this while the replay is active.
@@ -112,6 +119,7 @@ class ReplayState {
     this.isLoading = false,
     this.errorMsg,
     this.frames = const [],
+    this.packets = const [],
     this.launchSite,
     this.channelProfile = const [],
     this.commands = const [],
@@ -132,6 +140,7 @@ class ReplayState {
     bool? isLoading,
     String? errorMsg,
     List<TelemetryFrame>? frames,
+    List<MissionPacket>? packets,
     LaunchSite? launchSite,
     List<ChannelBin>? channelProfile,
     List<SentCommand>? commands,
@@ -148,6 +157,7 @@ class ReplayState {
     isLoading: isLoading ?? this.isLoading,
     errorMsg: errorMsg ?? this.errorMsg,
     frames: frames ?? this.frames,
+    packets: packets ?? this.packets,
     launchSite: launchSite ?? this.launchSite,
     channelProfile: channelProfile ?? this.channelProfile,
     commands: commands ?? this.commands,
@@ -198,7 +208,24 @@ final replayProvider = NotifierProvider<ReplayController, ReplayState>(
 final replayFlightEventsProvider = Provider<List<FlightEvent>>((ref) {
   final frames = ref.watch(replayProvider.select((s) => s.frames));
   final connector = ref.watch(activeConnectorProvider);
-  return detectFlightEvents(frames, eventDefs: connector.events);
+  final origin = ref.watch(replayProvider.select((s) => s.timelineStartMs));
+  final vehicles = connector.mission.vehicles;
+  final events = [
+    for (final vehicle in vehicles)
+      ...detectFlightEvents(
+        vehicle.id == vehicles.first.id
+            ? frames
+            : ref
+                  .watch(replayVehicleFramesProvider(vehicle.id))
+                  .toChronological(),
+        connector: connector,
+        vehicle: vehicle,
+        timelineStartMs: origin,
+        vehicleName: vehicles.length > 1 ? vehicle.node.name : null,
+      ),
+  ];
+  events.sort((a, b) => a.receivedAtMs.compareTo(b.receivedAtMs));
+  return events;
 });
 
 /// One filed uplink attempt with its flight-clock position.
@@ -206,21 +233,20 @@ class ReplayCommand {
   /// The filed attempt (absolute timestamps).
   final SentCommand command;
 
-  /// Flight-clock position relative to the first frame (ms), clamped at
-  /// zero — attempts pre-dating the first decoded frame sit at the start.
+  /// Flight-clock position relative to the first packet (ms), clamped at
+  /// zero — attempts pre-dating the first decoded packet sit at the start.
   final int positionMs;
 
   const ReplayCommand({required this.command, required this.positionMs});
 }
 
 /// Operator uplink attempts filed in the loaded replay, oldest first, with
-/// flight-clock positions resolved against the first frame (mirroring
+/// flight-clock positions resolved against the first packet (mirroring
 /// [detectFlightEvents]). Empty outside a replay or for command-free files.
 final replayCommandsProvider = Provider<List<ReplayCommand>>((ref) {
   final commands = ref.watch(replayProvider.select((s) => s.commands));
-  final frames = ref.watch(replayProvider.select((s) => s.frames));
-  if (commands.isEmpty || frames.isEmpty) return const [];
-  final t0 = frames.first.receivedAtMs;
+  if (commands.isEmpty) return const [];
+  final t0 = ref.watch(replayProvider.select((s) => s.timelineStartMs));
   return [
     for (final command in commands)
       ReplayCommand(
@@ -369,7 +395,9 @@ class ReplayController extends SessionStore<ReplayState> {
       playing: true,
       speed: 1,
       positionMs: 0,
-      durationMs: _frames.last.receivedAtMs - _frames.first.receivedAtMs,
+      durationMs:
+          loaded.packets.last.receivedAtMs - loaded.packets.first.receivedAtMs,
+      packets: loaded.packets,
       frames: frames,
       launchSite: site,
       channelProfile: channelProfile,
@@ -390,11 +418,7 @@ class ReplayController extends SessionStore<ReplayState> {
   /// the start (carrying the overshoot into the next loop so high speeds
   /// don't lose time) and keeps ticking instead of pausing.
   void _tick() {
-    if (_frames.isEmpty) {
-      pause();
-      return;
-    }
-    if (_index >= _frames.length) {
+    if (state.positionMs >= _durationMs() && _index >= _frames.length) {
       if (state.loopEnabled) {
         _restartLoop();
       } else {
@@ -408,7 +432,7 @@ class ReplayController extends SessionStore<ReplayState> {
     _lastTickMs = now;
 
     final speed = state.speed;
-    final t0 = _frames.first.receivedAtMs;
+    final t0 = state.timelineStartMs;
     final clock = state.positionMs + (realDt * speed).round();
 
     // Batch the due frames into one store rebuild — per-frame ingestion
@@ -424,7 +448,7 @@ class ReplayController extends SessionStore<ReplayState> {
 
     if (due.isNotEmpty) _store.ingestFrames(due, sourceName: _fileName());
 
-    if (_index >= _frames.length && state.loopEnabled) {
+    if (clock >= _durationMs() && state.loopEnabled) {
       final duration = state.durationMs ?? (_frames.last.receivedAtMs - t0);
       if (duration <= 0) {
         _restartLoop();
@@ -441,7 +465,7 @@ class ReplayController extends SessionStore<ReplayState> {
     final clampedClock = duration > 0 ? clock.clamp(0, duration) : 0;
     state = state.copyWith(positionMs: clampedClock, positionWallMs: now);
 
-    if (_index >= _frames.length) pause();
+    if (clampedClock >= duration) pause();
   }
 
   void pause() {
@@ -454,7 +478,7 @@ class ReplayController extends SessionStore<ReplayState> {
 
   void resume() {
     if (!state.isActive || state.isLoading) return;
-    if (_index >= _frames.length) {
+    if (state.positionMs >= _durationMs()) {
       // Restart from the beginning when replaying a finished recording.
       seek(0);
     }
@@ -512,11 +536,11 @@ class ReplayController extends SessionStore<ReplayState> {
   /// the backward-jump path in [seek] but keeping the ticker alive and
   /// `playing` true.
   void _restartLoop({int atPositionMs = 0}) {
-    if (_frames.isEmpty) {
+    if (state.packets.isEmpty) {
       pause();
       return;
     }
-    final t0 = _frames.first.receivedAtMs;
+    final t0 = state.timelineStartMs;
     var lo = 0;
     var hi = _frames.length;
     while (lo < hi) {
@@ -553,9 +577,9 @@ class ReplayController extends SessionStore<ReplayState> {
   /// and ingestion is a single bulk rebuild — scrubbing a 26k-frame flight
   /// no longer replays per-frame state churn from zero on every slider tick.
   void seek(int positionMs) {
-    if (state.isLoading || _frames.isEmpty) return;
+    if (state.isLoading || state.packets.isEmpty) return;
 
-    final t0 = _frames.first.receivedAtMs;
+    final t0 = state.timelineStartMs;
     var lo = 0;
     var hi = _frames.length;
     while (lo < hi) {
@@ -591,15 +615,16 @@ class ReplayController extends SessionStore<ReplayState> {
   /// At the ends it parks at the recording start/end instead. Zero is a
   /// no-op; empty and loading replays ignore the call.
   void stepPacket(int direction) {
-    if (state.isLoading || _frames.isEmpty) return;
+    final packets = state.packets;
+    if (state.isLoading || packets.isEmpty) return;
     final dir = direction.sign;
     if (dir == 0) return;
-    final t0 = _frames.first.receivedAtMs;
-    int rel(int i) => _frames[i].receivedAtMs - t0;
+    final t0 = state.timelineStartMs;
+    int rel(int i) => packets[i].receivedAtMs - t0;
     final pos = state.positionMs;
     if (dir > 0) {
       var lo = 0;
-      var hi = _frames.length;
+      var hi = packets.length;
       while (lo < hi) {
         final mid = (lo + hi) >> 1;
         if (rel(mid) <= pos) {
@@ -608,10 +633,10 @@ class ReplayController extends SessionStore<ReplayState> {
           hi = mid;
         }
       }
-      seek(lo < _frames.length ? rel(lo) : _durationMs());
+      seek(lo < packets.length ? rel(lo) : _durationMs());
     } else {
       var lo = 0;
-      var hi = _frames.length;
+      var hi = packets.length;
       while (lo < hi) {
         final mid = (lo + hi) >> 1;
         if (rel(mid) < pos) {
@@ -627,7 +652,7 @@ class ReplayController extends SessionStore<ReplayState> {
   /// Steps the clock by [deltaMs] (the 1-second buttons pass ∓1000),
   /// clamped to the recording bounds.
   void stepTime(int deltaMs) {
-    if (state.isLoading || _frames.isEmpty) return;
+    if (state.isLoading || state.packets.isEmpty) return;
     seek((state.positionMs + deltaMs).clamp(0, _durationMs()));
   }
 
@@ -649,7 +674,7 @@ class ReplayController extends SessionStore<ReplayState> {
   static const int prevEventGraceMs = 500;
 
   void stepEvent(int direction, List<FlightEvent> events) {
-    if (state.isLoading || _frames.isEmpty) return;
+    if (state.isLoading || state.packets.isEmpty) return;
     final dir = direction.sign;
     if (dir == 0) return;
     final duration = _durationMs();
@@ -685,9 +710,7 @@ class ReplayController extends SessionStore<ReplayState> {
   /// Total flight time behind the clock (ms): the published duration, or
   /// the frame span while it is still unknown.
   int _durationMs() {
-    if (_frames.isEmpty) return 0;
-    return state.durationMs ??
-        (_frames.last.receivedAtMs - _frames.first.receivedAtMs);
+    return state.durationMs ?? 0;
   }
 
   /// Stops playback and returns the store to live mode. The link stays
@@ -732,6 +755,7 @@ final replayRenderStateProvider = Provider<ReplayState>((ref) {
       (s) => (
         s.isActive,
         s.frames,
+        s.timelineStartMs,
         s.positionMs,
         s.positionWallMs,
         s.playing,

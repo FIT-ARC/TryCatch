@@ -12,6 +12,9 @@ import '../../state/replay_controller.dart';
 import '../../state/telemetry_store.dart';
 import '../../theme/app_colors.dart';
 import '../components/waiting_for_data.dart';
+import '../screens/tile_leaf_scope.dart';
+import '../../state/vehicle_frames_provider.dart';
+import '../../state/mission_store.dart';
 
 /// Flight highlights: session extremes in one tile.
 ///
@@ -32,12 +35,15 @@ class HighlightsTile extends ConsumerWidget {
     // Highlights are velocity/acceleration extremes — without either the
     // tile has nothing to extreme over.
     final connector = ref.watch(activeConnectorProvider);
-    final hasVelocity =
-        connector.capabilities.supports(TelemetryField.velocityVertical) ||
-        connector.capabilities.supports(TelemetryField.velocityHorizontal);
-    final hasAccel = connector.capabilities.supports(
-      TelemetryField.acceleration,
+    final vehicles = connector.mission.vehicles;
+    final vehicle = selectedTileVehicle(
+      vehicles,
+      TileLeafScope.of(context)?.settings ?? const {},
     );
+    final hasVelocity =
+        vehicle.properties.contains(TelemetryField.velocityVertical) ||
+        vehicle.properties.contains(TelemetryField.velocityHorizontal);
+    final hasAccel = vehicle.properties.contains(TelemetryField.acceleration);
     if (!hasVelocity && !hasAccel) {
       return Center(
         child: NotProvidedByConnector(
@@ -47,14 +53,31 @@ class HighlightsTile extends ConsumerWidget {
       );
     }
     final replaying = ref.watch(replayProvider.select((s) => s.isActive));
-    final summary = replaying
-        ? ref.watch(replayHighlightsProvider)
-        : ref.watch(
-            telemetryStoreProvider.select(
-              (s) =>
-                  (peaks: s.peaks, lastFix: s.latest, empty: s.history.isEmpty),
-            ),
-          );
+    final ({FlightPeaks peaks, TelemetryFrame? lastFix, bool empty}) summary;
+    if (vehicle.id == vehicles.first.id) {
+      summary = replaying
+          ? ref.watch(replayHighlightsProvider)
+          : ref.watch(
+              telemetryStoreProvider.select(
+                (s) => (
+                  peaks: s.peaks,
+                  lastFix: s.latest,
+                  empty: s.history.isEmpty,
+                ),
+              ),
+            );
+    } else {
+      final frames = replaying
+          ? ref.watch(replayVehicleFramesProvider(vehicle.id))
+          : ref.watch(vehicleFramesProvider(vehicle.id));
+      summary = (
+        peaks: replaying
+            ? FlightPeaks.scan(frames)
+            : ref.read(missionStoreProvider.notifier).vehiclePeaks(vehicle.id),
+        lastFix: FlightPeaks.lastFix(frames),
+        empty: frames.isEmpty,
+      );
+    }
     final site = ref.watch(effectiveLaunchSiteProvider);
     if (summary.empty) return const Center(child: WaitingForData());
     final peaks = summary.peaks;

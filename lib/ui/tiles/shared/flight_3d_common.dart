@@ -83,12 +83,14 @@ class OrbitLens extends FlightLens {
   final double azimuthDeg;
   final double elevationDeg;
   final double zoom;
+  final Vector3? chaseTarget;
 
   const OrbitLens({
     required this.mode,
     required this.azimuthDeg,
     required this.elevationDeg,
     required this.zoom,
+    this.chaseTarget,
   });
 
   @override
@@ -100,6 +102,7 @@ class OrbitLens extends FlightLens {
         elevationDeg: elevationDeg,
         zoom: zoom,
         aspect: aspect,
+        chaseTarget: chaseTarget,
       );
 
   @override
@@ -114,10 +117,12 @@ class OrbitLens extends FlightLens {
       other.mode == mode &&
       other.azimuthDeg == azimuthDeg &&
       other.elevationDeg == elevationDeg &&
-      other.zoom == zoom;
+      other.zoom == zoom &&
+      other.chaseTarget == chaseTarget;
 
   @override
-  int get hashCode => Object.hash(mode, azimuthDeg, elevationDeg, zoom);
+  int get hashCode =>
+      Object.hash(mode, azimuthDeg, elevationDeg, zoom, chaseTarget);
 }
 
 /// The fixed onboard strap-down lens, spun around the rocket's long axis.
@@ -152,6 +157,7 @@ FlightCamera computeFlightCamera({
   required double elevationDeg,
   required double zoom,
   required double aspect,
+  Vector3? chaseTarget,
 }) {
   // Camera target/distance. Chase keeps a constant standoff from the
   // rocket (it used to scale with the flight extents, so the camera drifted
@@ -160,7 +166,7 @@ FlightCamera computeFlightCamera({
   final sceneRadius = math.max(40.0, math.max(scene.maxHoriz, scene.maxAlt));
 
   final (Vector3 target, double dist) = switch (mode) {
-    FlightCameraMode.chase => (scene.rocketPos, 7.0 / zoom),
+    FlightCameraMode.chase => (chaseTarget ?? scene.rocketPos, 7.0 / zoom),
     _ => (center, math.max(60.0, sceneRadius * 2.2) / zoom),
   };
 

@@ -12,34 +12,58 @@ import 'package:serial/serial.dart';
 import '../../../core/format.dart';
 import '../../../foundation/chart_axis.dart';
 import '../../../state/chart_hover_store.dart';
+import '../../../state/mission_store.dart';
 import '../../../state/replay_controller.dart';
 import '../../../state/telemetry_store.dart';
+import '../../../state/vehicle_frames_provider.dart';
 import '../../../theme/app_colors.dart';
 import '../../components/waiting_for_data.dart';
 
 /// One plotted series of a time-series chart.
-class SeriesSpec {
+class ChartSeries<T> {
   final String label;
   final Color color;
-  final double Function(TelemetryFrame frame) value;
+  final double Function(T sample) value;
   final bool dashed;
 
-  const SeriesSpec({
+  const ChartSeries({
     required this.label,
     required this.color,
     required this.value,
     this.dashed = false,
   });
+
+  bool hasSample(T sample) => true;
+
+  double sampledValue(T sample) =>
+      hasSample(sample) ? value(sample) : double.nan;
+}
+
+class SeriesSpec extends ChartSeries<TelemetryFrame> {
+  final Set<TelemetryField> fields;
+
+  const SeriesSpec({
+    required super.label,
+    required super.color,
+    required super.value,
+    super.dashed,
+    this.fields = const {},
+  });
+
+  @override
+  bool hasSample(TelemetryFrame sample) =>
+      fields.isEmpty ||
+      (fields.any(sample.sampled) && fields.every(sample.hasValue));
 }
 
 /// Configuration for [TimeSeriesChart] — every dashboard line chart (altitude,
-/// velocity, acceleration, battery, hall) is a thin instantiation of this
+/// velocity, acceleration, battery) is a thin instantiation of this
 /// tile so they all behave identically.
-class TimeSeriesConfig {
+class TimeSeriesConfig<T> {
   /// Unit shown in the legend.
   final String unit;
 
-  final List<SeriesSpec> series;
+  final List<ChartSeries<T>> series;
 
   /// Rolling time window displayed (default: last minute).
   final Duration window;
@@ -224,6 +248,11 @@ LineTouchData chartTouchData({
   );
 }
 
+final _recordedFramesProvider = Provider<TimeSeries<TelemetryFrame>>((ref) {
+  final frames = ref.watch(replayProvider.select((state) => state.frames));
+  return ListTimeSeries((frame) => frame.receivedAtMs, frames);
+});
+
 /// Live time-series line chart fed from [telemetryStoreProvider].
 ///
 /// Live, the horizontal axis is *seconds in the past*: `-60` on the left,
@@ -234,24 +263,191 @@ LineTouchData chartTouchData({
 /// During a replay the chart switches to whole-flight mode: the axis spans
 /// the entire recording from 0 and counts up, with y bounds fixed to the
 /// full flight so nothing rescales while the replay progresses.
-class TimeSeriesChart extends ConsumerStatefulWidget {
-  final TimeSeriesConfig config;
+class TimeSeriesChart extends ConsumerWidget {
+  final TimeSeriesConfig<TelemetryFrame>? _frameConfig;
+  final TimeSeriesConfig<PropertySample<num>>? _customConfig;
+  final CustomSeriesId? _customId;
 
-  const TimeSeriesChart({super.key, required this.config});
+  const TimeSeriesChart({
+    super.key,
+    required TimeSeriesConfig<TelemetryFrame> config,
+  }) : _frameConfig = config,
+       _customConfig = null,
+       _customId = null;
+
+  const TimeSeriesChart.custom({
+    super.key,
+    required CustomSeriesId id,
+    required TimeSeriesConfig<PropertySample<num>> config,
+  }) : _frameConfig = null,
+       _customConfig = config,
+       _customId = id;
 
   @override
-  ConsumerState<TimeSeriesChart> createState() => _TimeSeriesChartState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final replay = ref.watch(replayRenderStateProvider);
+    if (_customId case final id?) {
+      if (!replay.isActive) ref.watch(missionStoreProvider);
+      final recorded = replay.isActive
+          ? ref.watch(replayCustomSeriesProvider(id))
+          : null;
+      final history =
+          recorded ?? ref.read(missionStoreProvider.notifier).custom(id);
+      return _TimeSeriesPlot(
+        key: ValueKey(id),
+        config: _customConfig!,
+        history: history,
+        recorded: recorded,
+        replay: replay,
+      );
+    }
+    final store = ref.watch(telemetryStoreProvider);
+    return _TimeSeriesPlot(
+      config: _frameConfig!,
+      history: store.history,
+      recorded: store.replaying && replay.isActive
+          ? ref.watch(_recordedFramesProvider)
+          : null,
+      replay: replay,
+    );
+  }
 }
 
-class _TimeSeriesChartState extends ConsumerState<TimeSeriesChart> {
+typedef VehicleChartTrack = ({
+  Vehicle vehicle,
+  String label,
+  Color color,
+  bool dashed,
+  String? customProperty,
+  double Function(TelemetryFrame)? frameValue,
+});
+
+typedef _TrackSample = ({int timeMs, int track, double value});
+
+/// Plots recorded samples from several vehicles on one flight clock.
+class VehicleTimeSeriesChart extends ConsumerWidget {
+  final List<VehicleChartTrack> tracks;
+  final String unit;
+  final bool showLegend;
+
+  const VehicleTimeSeriesChart({
+    super.key,
+    required this.tracks,
+    required this.unit,
+    this.showLegend = true,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final replay = ref.watch(replayRenderStateProvider);
+    final history = ref.watch(
+      _vehicleChartHistoryProvider((
+        tracks: tracks,
+        replaying: replay.isActive,
+      )),
+    );
+    return _TimeSeriesPlot(
+      config: TimeSeriesConfig(
+        unit: unit,
+        showLegend: showLegend,
+        series: [
+          for (final (index, track) in tracks.indexed)
+            _TrackSeries(index, track),
+        ],
+      ),
+      history: history,
+      recorded: replay.isActive ? history : null,
+      replay: replay,
+    );
+  }
+}
+
+final _vehicleChartHistoryProvider = Provider.autoDispose
+    .family<
+      TimeSeries<_TrackSample>,
+      ({List<VehicleChartTrack> tracks, bool replaying})
+    >((ref, input) {
+      final (tracks: tracks, replaying: replaying) = input;
+      final samples = <_TrackSample>[];
+      for (final (index, track) in tracks.indexed) {
+        final vehicleId = track.vehicle.id;
+        if (track.customProperty case final propertyId?) {
+          final id = (vehicleId: vehicleId, propertyId: propertyId);
+          if (!replaying) ref.watch(missionStoreProvider);
+          final history = replaying
+              ? ref.watch(replayCustomSeriesProvider(id))
+              : ref.read(missionStoreProvider.notifier).custom(id);
+          samples.addAll([
+            for (final sample in history)
+              (
+                timeMs: sample.receivedAtMs,
+                track: index,
+                value: sample.value.toDouble(),
+              ),
+          ]);
+        } else {
+          final history = replaying
+              ? ref.watch(replayVehicleFramesProvider(vehicleId))
+              : ref.watch(vehicleFramesProvider(vehicleId));
+          final valueOf = track.frameValue!;
+          for (final frame in history) {
+            final value = valueOf(frame);
+            if (value.isFinite) {
+              samples.add((
+                timeMs: frame.receivedAtMs,
+                track: index,
+                value: value,
+              ));
+            }
+          }
+        }
+      }
+      samples.sort((a, b) => a.timeMs.compareTo(b.timeMs));
+      return ListTimeSeries((sample) => sample.timeMs, samples);
+    });
+
+class _TrackSeries extends ChartSeries<_TrackSample> {
+  final int index;
+
+  _TrackSeries(this.index, VehicleChartTrack track)
+    : super(
+        label: track.label,
+        color: track.color,
+        dashed: track.dashed,
+        value: (sample) => sample.value,
+      );
+
+  @override
+  bool hasSample(_TrackSample sample) => sample.track == index;
+}
+
+class _TimeSeriesPlot<T> extends ConsumerStatefulWidget {
+  final TimeSeriesConfig<T> config;
+  final TimeSeries<T> history;
+  final TimeSeries<T>? recorded;
+  final ReplayState replay;
+
+  const _TimeSeriesPlot({
+    super.key,
+    required this.config,
+    required this.history,
+    required this.recorded,
+    required this.replay,
+  });
+
+  @override
+  ConsumerState<_TimeSeriesPlot<T>> createState() => _TimeSeriesPlotState<T>();
+}
+
+class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
   static const int _maxPoints = 400;
 
   /// Drives the smooth scroll of the time axis between packet arrivals.
   Timer? _ticker;
 
-  /// Whole-flight y-bounds cache, keyed by the replay frames list identity
+  /// Whole-flight y-bounds cache, keyed by the replay series identity
   /// (the list is fixed for the whole replay, so this computes once).
-  List<TelemetryFrame>? _boundsSource;
+  Iterable<T>? _boundsSource;
   (double, double)? _boundsCache;
 
   @override
@@ -269,13 +465,13 @@ class _TimeSeriesChartState extends ConsumerState<TimeSeriesChart> {
   }
 
   /// Min/max of every series across the entire recording.
-  (double, double) _fullFlightBounds(List<TelemetryFrame> frames) {
+  (double, double) _fullFlightBounds(Iterable<T> frames) {
     if (!identical(frames, _boundsSource)) {
       var lo = double.infinity;
       var hi = double.negativeInfinity;
       for (final frame in frames) {
         for (final spec in widget.config.series) {
-          final v = spec.value(frame);
+          final v = spec.sampledValue(frame);
           if (v < lo) lo = v;
           if (v > hi) hi = v;
         }
@@ -288,25 +484,20 @@ class _TimeSeriesChartState extends ConsumerState<TimeSeriesChart> {
 
   @override
   Widget build(BuildContext context) {
-    final store = ref.watch(telemetryStoreProvider);
-    final replay = ref.watch(replayRenderStateProvider);
-    final history = store.history;
-
-    // During a replay the whole recording is known up front: the chart shows
-    // the entire flight on a fixed 0..duration axis (seconds since launch)
-    // with y bounds from the full flight. Live keeps the rolling window.
-    final replayFrames = store.replaying && replay.isActive
-        ? replay.frames
-        : const <TelemetryFrame>[];
-    final fullFlight = replayFrames.length >= 2;
-
-    // "Now" in packet-time: wall clock live, replay clock during replay.
-    final nowMs = store.replaying && replay.isActive
-        ? (store.firstPacketMs ?? 0) + replay.positionMs
+    final replay = widget.replay;
+    final history = widget.history;
+    final recorded = widget.recorded;
+    final fullFlight = recorded != null && recorded.length >= 2;
+    final timestampOf = history.timestampOf;
+    final nowMs = recorded != null
+        ? replay.timelineStartMs + replay.positionMs
         : DateTime.now().millisecondsSinceEpoch;
-    final originMs = fullFlight ? replayFrames.first.receivedAtMs : nowMs;
+    final originMs = fullFlight ? replay.timelineStartMs : nowMs;
     final windowMs = fullFlight
-        ? math.max(1, replayFrames.last.receivedAtMs - originMs)
+        ? math.max(
+            1,
+            replay.durationMs ?? timestampOf(recorded.last) - originMs,
+          )
         : widget.config.window.inMilliseconds;
     final windowStart = nowMs - windowMs;
 
@@ -321,43 +512,64 @@ class _TimeSeriesChartState extends ConsumerState<TimeSeriesChart> {
     // bucket extreme, so it survives even a whole-flight 400-bucket window
     // where first-sample decimation would silently drop it.
     final bucketMs = math.max(1, windowMs ~/ _maxPoints);
-    int bucketOf(TelemetryFrame f) => f.receivedAtMs ~/ bucketMs;
-    final seriesValues = [for (final s in widget.config.series) s.value];
-    final playedSamples = <TelemetryFrame>[];
-    final futureSamples = <TelemetryFrame>[];
+    int bucketOf(T sample) => timestampOf(sample) ~/ bucketMs;
+    final seriesValues = [for (final s in widget.config.series) s.sampledValue];
+    final playedSamples = <T>[];
+    final futureSamples = <T>[];
+    var carryCount = 0;
     if (fullFlight) {
-      final (playedRaw, futureRaw) = ListTimeSeries<TelemetryFrame>(
-        (f) => f.receivedAtMs,
-        replayFrames,
-      ).splitAt(nowMs);
-      final lastPlayed = playedRaw.isEmpty ? null : playedRaw.last;
-      playedSamples.addAll(decimateExtremes(playedRaw, bucketOf, seriesValues));
-      if (lastPlayed != null && futureRaw.isNotEmpty) {
-        // Carry the last played point so the dimmed segment connects.
-        futureSamples.add(lastPlayed);
+      final (playedRaw, futureRaw) = recorded.splitAt(nowMs);
+      playedSamples.addAll(
+        decimate(
+          ListTimeSeries(timestampOf, playedRaw),
+          bucketOf,
+          seriesValues,
+        ),
+      );
+      if (futureRaw.isNotEmpty) {
+        final carry = <T>{};
+        for (final spec in widget.config.series) {
+          for (final sample in playedRaw.reversed) {
+            if (spec.hasSample(sample)) {
+              carry.add(sample);
+              break;
+            }
+          }
+        }
+        futureSamples.addAll(
+          carry.toList()
+            ..sort((a, b) => timestampOf(a).compareTo(timestampOf(b))),
+        );
       }
-      futureSamples.addAll(decimateExtremes(futureRaw, bucketOf, seriesValues));
+      carryCount = futureSamples.length;
+      futureSamples.addAll(
+        decimate(
+          ListTimeSeries(timestampOf, futureRaw),
+          bucketOf,
+          seriesValues,
+        ),
+      );
     } else {
-      final windowed = <TelemetryFrame>[];
+      final windowed = <T>[];
       final len = history.length;
       for (var i = 0; i < len; i++) {
         final frame = history.oldest(i);
-        final t = frame.receivedAtMs;
+        final t = timestampOf(frame);
         if (t < windowStart || t > nowMs) continue;
         windowed.add(frame);
       }
-      playedSamples.addAll(decimateExtremes(windowed, bucketOf, seriesValues));
+      playedSamples.addAll(
+        decimate(ListTimeSeries(timestampOf, windowed), bucketOf, seriesValues),
+      );
     }
     final samples = fullFlight
-        ? [
-            ...playedSamples,
-            ...futureSamples.skip(playedSamples.isEmpty ? 0 : 1),
-          ]
+        ? [...playedSamples, ...futureSamples.skip(carryCount)]
         : playedSamples;
 
-    List<FlSpot> spotsFor(List<TelemetryFrame> frames, SeriesSpec spec) => [
+    List<FlSpot> spotsFor(List<T> frames, ChartSeries<T> spec) => [
       for (final frame in frames)
-        FlSpot((frame.receivedAtMs - originMs) / 1000, spec.value(frame)),
+        if (spec.hasSample(frame))
+          FlSpot((timestampOf(frame) - originMs) / 1000, spec.value(frame)),
     ];
 
     // Auto y-range snapped to round values so gridlines and ticks stay clean
@@ -368,13 +580,13 @@ class _TimeSeriesChartState extends ConsumerState<TimeSeriesChart> {
     var rawMax = widget.config.yMax ?? double.negativeInfinity;
     if (widget.config.yMin == null || widget.config.yMax == null) {
       if (fullFlight) {
-        final (lo, hi) = _fullFlightBounds(replayFrames);
+        final (lo, hi) = _fullFlightBounds(recorded);
         if (widget.config.yMin == null) rawMin = lo;
         if (widget.config.yMax == null) rawMax = hi;
       } else {
         for (final frame in samples) {
           for (final spec in widget.config.series) {
-            final v = spec.value(frame);
+            final v = spec.sampledValue(frame);
             if (widget.config.yMin == null && v < rawMin) rawMin = v;
             if (widget.config.yMax == null && v > rawMax) rawMax = v;
           }
@@ -502,22 +714,19 @@ class _TimeSeriesChartState extends ConsumerState<TimeSeriesChart> {
       ref.read(chartHoverProvider.notifier).clear();
     }
 
-    var hoverIdx = -1;
-    if (hoverX != null && samples.isNotEmpty) {
-      final pad = (maxX - minX) * 0.02;
-      if (hoverX >= minX - pad && hoverX <= maxX + pad) {
-        hoverIdx = nearestIndexForX([
-          for (final frame in samples) (frame.receivedAtMs - originMs) / 1000,
-        ], hoverX);
-      }
-    }
     final hoverSpots = <LineBarSpot>[];
-    if (hoverIdx >= 0) {
+    final hoverPad = (maxX - minX) * 0.02;
+    if (hoverX != null &&
+        hoverX >= minX - hoverPad &&
+        hoverX <= maxX + hoverPad) {
       final touchStart = lineBars.length - widget.config.series.length;
       for (var i = 0; i < widget.config.series.length; i++) {
         final barIndex = touchStart + i;
         final bar = lineBars[barIndex];
-        if (hoverIdx < bar.spots.length) {
+        final hoverIdx = nearestIndexForX([
+          for (final spot in bar.spots) spot.x,
+        ], hoverX);
+        if (hoverIdx >= 0) {
           hoverSpots.add(LineBarSpot(bar, barIndex, bar.spots[hoverIdx]));
           lineBars[barIndex] = bar.copyWith(showingIndicators: [hoverIdx]);
         }

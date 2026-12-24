@@ -47,6 +47,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../connectors/primary_vehicle_projection.dart';
+
 import '../connectors/registry.dart';
 import '../telemetry/frame_codec.dart' show crc16CCITT;
 import '../telemetry/sent_command.dart';
@@ -608,9 +610,18 @@ Future<RecordingHeader?> finalizeRecordingFile(
     var maxBaro = double.negativeInfinity;
     var maxSpeed = 0.0;
     var maxAccel = 0.0;
+    final primary = PrimaryVehicleProjection(
+      connector.mission.vehicles.first.id,
+    );
     for (final chunk in chunks) {
-      for (final frame in parser.feed(chunk.payload, timestampMs: chunk.tsMs)) {
+      for (final packet in connector.decodePackets(
+        parser,
+        chunk.payload,
+        timestampMs: chunk.tsMs,
+      )) {
         packetCount++;
+        final frame = primary.project(packet);
+        if (frame == null) continue;
         if (frame.baroAltitude > maxBaro) maxBaro = frame.baroAltitude;
         if (frame.speedTotal > maxSpeed) maxSpeed = frame.speedTotal;
         if (frame.accelTotal > maxAccel) maxAccel = frame.accelTotal;

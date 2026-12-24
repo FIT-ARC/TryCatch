@@ -39,6 +39,7 @@ List<ChannelBin> buildChannelProfile(
   int binMs = 500,
   TelemetryConnector? connector,
   void Function(List<TelemetryFrame>)? onFrames,
+  void Function(List<MissionPacket>)? onPackets,
 }) {
   if (chunks.isEmpty) return const [];
   if (binMs <= 0) throw ArgumentError.value(binMs, 'binMs');
@@ -56,7 +57,9 @@ List<ChannelBin> buildChannelProfile(
   const maxBins = 20000;
   final minimumBinMs = (lastTimestamp - t0) ~/ (maxBins - 1) + 1;
   if (minimumBinMs > binMs) binMs = minimumBinMs;
-  final parser = (connector ?? mockConnector).createParser();
+  final decoder = connector ?? mockConnector;
+  final parser = decoder.createParser();
+  final primary = PrimaryVehicleProjection(decoder.mission.vehicles.first.id);
   // Per-bin accumulators, grown on demand.
   final matched = <int>[];
   final unmatched = <int>[];
@@ -81,8 +84,13 @@ List<ChannelBin> buildChannelProfile(
   for (final chunk in chunks) {
     final bin = ((chunk.tsMs - t0) ~/ binMs).clamp(0, 1 << 30);
     ensure(bin);
-    final frames = parser.feed(chunk.payload, timestampMs: chunk.tsMs);
-    onFrames?.call(frames);
+    final receptions = decoder.decodePackets(
+      parser,
+      chunk.payload,
+      timestampMs: chunk.tsMs,
+    );
+    onPackets?.call(receptions);
+    onFrames?.call([for (final packet in receptions) ?primary.project(packet)]);
     matched[bin] += parser.matchedBytes - prevMatched;
     unmatched[bin] +=
         (parser.garbageBytes + parser.crcErrorBytes) - prevUnmatched;

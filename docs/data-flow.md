@@ -1,6 +1,6 @@
 # Data Flow
 
-Raw bytes never leave `packages/serial`. The UI only deals in `TelemetryFrame`.
+Raw serial bytes stay in `packages/serial`. Connectors decode them into mission packets. Specialized flight views consume a projection of the first vehicle.
 
 ## Layers
 
@@ -31,7 +31,7 @@ flowchart LR
     DC -- Uint8List --> WSVC
     WSVC -- "Uint8List chunks" --> PARSE
     WSVC -- "Uint8List chunks" --> REC
-    PARSE -- TelemetryFrame --> MGR
+    PARSE -- MissionPacket --> MGR
     REC -- "TCR3 file" --> DISK[(disk)]
     MGR -- "streams" --> PROV
     PROV -- "frames / status" --> STORE
@@ -45,22 +45,20 @@ Files: [real.dart](../packages/serial/lib/hardware/real.dart) · [mock.dart](../
 
 ```mermaid
 flowchart TD
-    A["Serial port\nCOMx / MOCK / MOCK-BQ / Brno / MOCK-DC"] -- "Uint8List" --> B[SerialService.byteStream]
-    B -- "Uint8List" --> C{workerMain\nper chunk}
-    C -->|1| D["Recorder.recordBytes\nUint8List + 12 B stamp"]
-    C -->|2| E["connector.createParser().feed()\nUint8List → TelemetryFrame[]"]
-    E -->|drop| F["counters\n→ LinkStats"]
-    E -->|keep| G["PacketReceivedEvent\nTelemetryFrame"]
-    G --> H["SerialWorker.frameStream\nStream TelemetryFrame"]
-    H --> I["telemetryStreamProvider"]
-    I -- "TelemetryFrame" --> J["TelemetryStore.ingest\nskip if replaying"]
-    J --> K["history ring 9000\n+ dead reckoning"]
-    K -- TelemetryState --> L[tiles]
-    E -.->|"LinkStatsEvent\nmax 1 per 250 ms\n+ 500 ms heartbeat"| M[LinkStats consumers]
+    A["Physical or simulated serial port"] --> B[SerialService.byteStream]
+    B --> C[Serial worker]
+    C --> D["Recorder: raw chunk + timestamp"]
+    C --> E["Connector: serial chunk → mission packets"]
+    E --> F["LinkStats: framing counters"]
+    E --> G["MissionStore: sparse property samples and traces"]
+    E --> H["PrimaryVehicleProjection"]
+    H --> I["TelemetryStore: flight history and dead reckoning"]
+    G --> J[Custom property tiles]
+    I --> K[Specialized flight tiles]
 ```
 
 - 250ms throttle: stats go out at most 4 Hz per chunk burst; the 500ms heartbeat re-emits only when counters changed since the last snapshot — silence stays silent, and the UI derives link loss from snapshot age (rate label decays to "N s ago", graphs gap) instead of charting 0.0 heartbeats and spiking on resume.
-- `LinkStatsEvent` is link health only: cumulative byte counters (`totalBytes`, `matchedBytes`, `garbageBytes`, `crcErrorBytes`, `matchedPackets`, `crcErrors`). All rocket data travels in `PacketReceivedEvent` → `TelemetryFrame`.
+- `LinkStatsEvent` is link health only: cumulative byte counters (`totalBytes`, `matchedBytes`, `garbageBytes`, `crcErrorBytes`, `matchedPackets`, `crcErrors`). Mission packets and projected flight frames have separate worker streams.
 - Rocket data itself is never throttled or dropped: the worker forwards every decoded frame immediately, live `ingest()` stores + notifies per frame, replay batches each 50 ms tick into one rebuild with zero drops. (`TelemetryStore.notifyThrottled`, 80 ms, is currently uncalled.)
 - Files: [worker.dart](../packages/serial/lib/worker/worker.dart) · [recorder.dart](../packages/serial/lib/io/recorder.dart) · [connector.dart](../packages/serial/lib/connectors/connector.dart) · [telemetry_provider.dart](../lib/state/telemetry_provider.dart) · [channel_health_provider.dart](../lib/state/channel_health_provider.dart)
 
@@ -164,3 +162,9 @@ flowchart LR
 ```
 
 Files: [frame_codec.dart](../packages/serial/lib/telemetry/frame_codec.dart) · [telemetry_frame.dart](../packages/serial/lib/telemetry/telemetry_frame.dart) · [recording_file.dart](../packages/serial/lib/io/recording_file.dart) · [mock_connector.dart](../packages/serial/lib/connectors/mock_connector.dart) · [registry.dart](../packages/serial/lib/connectors/registry.dart)
+
+## Mixed-vehicle simulator
+
+In debug builds, select MOCK MULTI and connect to MOCK-MUL. The simulated receiver emits newline-delimited records for rocket telemetry, satellite battery samples, and trace-only relay receptions. A trace includes per-hop RSSI when available. The same mission decoder runs for live data, replay, and recording statistics. Existing flight tiles use the rocket as the first vehicle.
+
+MOCK-MUL-B uses the MOCK MULTI connector and repeats a 48-second cycle with background unidentified traffic, a 12-second satellite property dropout, 12 seconds of trace-only RSSI probes, 8 seconds of unidentified traffic only, and 3 seconds of serial silence.

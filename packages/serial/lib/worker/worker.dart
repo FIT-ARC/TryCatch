@@ -42,6 +42,7 @@ void workerMain(SendPort mainSendPort) async {
   final service = SerialService();
   var connector = connectorById(defaultConnectorId) ?? mockConnector;
   var parser = connector.createParser();
+  var primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
   final recorder = Recorder();
 
   var status = SerialWorkerStatus(connectorId: connector.id);
@@ -140,6 +141,7 @@ void workerMain(SendPort mainSendPort) async {
   void useConnector(String connectorId) {
     connector = connectorById(connectorId) ?? mockConnector;
     parser = connector.createParser();
+    primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
     lastStatsEmitMs = 0;
     pushStatus(status.copyWith(connectorId: connector.id));
   }
@@ -245,8 +247,10 @@ void workerMain(SendPort mainSendPort) async {
         }
 
         // 2. Decode valid telemetry frames and forward them to the UI isolate
-        for (final frame in parser.feed(chunk)) {
-          mainSendPort.send(PacketReceivedEvent(frame));
+        for (final packet in connector.decodePackets(parser, chunk)) {
+          mainSendPort.send(MissionPacketEvent(packet));
+          final frame = primary.project(packet);
+          if (frame != null) mainSendPort.send(PacketReceivedEvent(frame));
         }
         // 3. Fresh channel-health snapshot (throttled).
         emitStats();
@@ -326,6 +330,7 @@ void workerMain(SendPort mainSendPort) async {
         byteSubscription = null;
         service.disconnect();
         parser.resetStats();
+        primary.clear();
         pushStatus(status.copyWith(isConnected: false, connectedPort: null));
         emitStats(force: true);
 

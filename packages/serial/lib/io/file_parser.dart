@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../connectors/primary_vehicle_projection.dart';
+
 import '../connectors/connector.dart';
 import '../telemetry/telemetry_frame.dart';
 import 'recording_file.dart';
@@ -27,8 +29,9 @@ class FileParser {
     try {
       final fileLength = await reader.length();
       if (fileLength < recordingHeaderLength) return;
-      final fileHeader =
-          RecordingHeader.decode(await reader.read(recordingHeaderLength));
+      final fileHeader = RecordingHeader.decode(
+        await reader.read(recordingHeaderLength),
+      );
       if (fileHeader == null) {
         return;
       }
@@ -40,10 +43,15 @@ class FileParser {
         telemetryEnd = (recordingHeaderLength + fileHeader.telemetryByteLen)
             .clamp(recordingHeaderLength, fileLength);
       } else if (fileHeader.commandCount > 0) {
-        telemetryEnd = fileHeader.commandsOffset
-            .clamp(recordingHeaderLength, fileLength);
+        telemetryEnd = fileHeader.commandsOffset.clamp(
+          recordingHeaderLength,
+          fileLength,
+        );
       }
       final parser = connector.createParser();
+      final primary = PrimaryVehicleProjection(
+        connector.mission.vehicles.first.id,
+      );
 
       while (await reader.position() < telemetryEnd) {
         // Read 12-byte header: Int64 timestamp (bytes 0-7), Uint32 length (bytes 8-11)
@@ -60,8 +68,13 @@ class FileParser {
 
         // Feed chunk into the connector parser using the historical chunk
         // arrival timestamp
-        for (final frame in parser.feed(chunk, timestampMs: timestampMs)) {
-          yield frame;
+        for (final packet in connector.decodePackets(
+          parser,
+          chunk,
+          timestampMs: timestampMs,
+        )) {
+          final frame = primary.project(packet);
+          if (frame != null) yield frame;
         }
       }
     } finally {

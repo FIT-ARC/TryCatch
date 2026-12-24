@@ -162,6 +162,16 @@ class _CommandRow extends ConsumerWidget {
       connector = ref.watch(activeConnectorProvider);
     }
     final description = connector.describeCommand(command.bytes);
+    final vehicles = connector.mission.vehicles;
+    final targetId = vehicles.length > 1
+        ? connector.commandTarget(command.bytes)
+        : null;
+    final targetVehicle = vehicles
+        .where((vehicle) => vehicle.id == targetId)
+        .firstOrNull;
+    final title = targetVehicle == null
+        ? description.label
+        : '${description.label} · ${targetVehicle.node.name}';
     final failed = command.status == CommandStatus.failed;
     final content = Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
@@ -180,7 +190,7 @@ class _CommandRow extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  description.label,
+                  title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.mono.copyWith(

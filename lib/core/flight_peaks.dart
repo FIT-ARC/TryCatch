@@ -70,7 +70,7 @@ class FlightPeaks {
   static TelemetryFrame? lastFix(Iterable<TelemetryFrame> frames) {
     TelemetryFrame? last;
     for (final f in frames) {
-      if (f.gpsHasFix) last = f;
+      if (f.gpsHasFix && f.sampled(TelemetryField.gpsPosition)) last = f;
     }
     return last;
   }

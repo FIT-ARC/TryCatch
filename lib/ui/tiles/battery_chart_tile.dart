@@ -6,8 +6,8 @@ import 'package:serial/serial.dart';
 
 import '../../state/telemetry_store.dart';
 import '../../theme/app_colors.dart';
-import '../components/connector_gate.dart';
 import './shared/time_series_chart.dart';
+import './shared/vehicle_property_chart.dart';
 
 /// Battery voltage over time, plus the 1-minute discharge average.
 class BatteryChartTile extends ConsumerWidget {
@@ -15,12 +15,14 @@ class BatteryChartTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final unsupported = ref
-        .watch(activeConnectorProvider)
-        .unsupportedPlaceholder(TelemetryField.battery);
-    if (unsupported != null) return unsupported;
-    final state = ref.watch(telemetryStoreProvider);
-    final dischargeRate = _dischargeRateMvPerMin(state);
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
+    final batteries = vehicles.where(
+      (v) => v.properties.contains(TelemetryField.battery),
+    );
+    final dischargeRate =
+        batteries.length == 1 && batteries.first.id == vehicles.first.id
+        ? _dischargeRateMvPerMin(ref.watch(telemetryStoreProvider))
+        : null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -46,19 +48,19 @@ class BatteryChartTile extends ConsumerWidget {
                 ),
               ),
             Expanded(
-              child: TimeSeriesChart(
-                config: TimeSeriesConfig(
-                  unit: 'V',
-                  // Single line — no legend needed.
-                  showLegend: false,
-                  series: [
-                    SeriesSpec(
-                      label: 'Battery',
-                      color: AppColors.seriesBattery,
-                      value: (f) => f.batteryVoltage,
-                    ),
-                  ],
-                ),
+              child: VehiclePropertyChart(
+                fields: const {TelemetryField.battery},
+                unit: 'V',
+                // Single line — no legend needed.
+                showLegend: false,
+                series: (_) => [
+                  SeriesSpec(
+                    label: 'Battery',
+                    fields: const {TelemetryField.battery},
+                    color: AppColors.seriesBattery,
+                    value: (f) => f.batteryVoltage,
+                  ),
+                ],
               ),
             ),
           ],
@@ -71,18 +73,18 @@ class BatteryChartTile extends ConsumerWidget {
   /// voltage is rising). `null` with less than a usable window of data.
   double? _dischargeRateMvPerMin(TelemetryState state) {
     final history = state.history;
-    if (history.isEmpty) return null;
-    final newest = history.newest(0);
-    final windowStartMs = newest.receivedAtMs - 60000;
-
-    // Newest-first walk: the last frame inside the window is its oldest end.
+    TelemetryFrame? newest;
     TelemetryFrame? oldest;
     for (var i = 0; i < history.length; i++) {
       final frame = history.newest(i);
-      if (frame.receivedAtMs < windowStartMs) break;
+      if (!frame.sampled(TelemetryField.battery)) continue;
+      newest ??= frame;
+      if (frame.receivedAtMs < newest.receivedAtMs - 60000) break;
       oldest = frame;
     }
-    if (oldest == null || identical(oldest, newest)) return null;
+    if (newest == null || oldest == null || identical(oldest, newest)) {
+      return null;
+    }
 
     final minutes = (newest.receivedAtMs - oldest.receivedAtMs) / 60000.0;
     if (minutes <= 0) return null;

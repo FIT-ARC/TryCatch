@@ -2,9 +2,10 @@ import '../../state/connector_provider.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:serial/serial.dart';
 
 import '../../state/replay_controller.dart';
-import '../../state/telemetry_store.dart';
+import '../../state/vehicle_frames_provider.dart';
 import '../components/waiting_for_data.dart';
 import './shared/flight_3d_common.dart';
 import './shared/gpu/rocket_gpu_view.dart';
@@ -30,51 +31,96 @@ class _Rocket3dWidgetState extends ConsumerState<Rocket3dTile>
     with SingleTickerProviderStateMixin, ReplayVsync {
   @override
   Widget build(BuildContext context) {
-    final latest = ref.watch(telemetryStoreProvider.select((s) => s.latest));
-    final camera = ref.watch(orbitCameraProvider);
-    final replay = ref.watch(replayRenderStateProvider);
-
-    if (latest == null) {
-      return Center(child: WaitingForData());
+    final connector = ref.watch(activeConnectorProvider);
+    final vehicles = connector.mission.vehicles
+        .where(
+          (vehicle) => vehicle.properties.contains(TelemetryField.attitude),
+        )
+        .toList(growable: false);
+    if (vehicles.isEmpty) {
+      return Center(
+        child: NotProvidedByConnector(
+          field: 'Orientation',
+          connectorName: connector.displayName,
+        ),
+      );
     }
 
-    // Airframe configuration comes straight from the connector's FSM
-    // state: the cone pops at apogee, the canopy renders under parachute
-    // only (landed keeps the nose-cone tile UNLOCKED but hides the
-    // collapsed chute).
-    final airframe = ref
-        .watch(activeConnectorProvider)
-        .stateForId(latest.fsmStateId);
-    final showNoseCone = airframe.hasNosecone;
-    final showParachute = airframe.showsParachute;
+    final camera = ref.watch(orbitCameraProvider);
+    final replay = ref.watch(replayRenderStateProvider);
+    final displayPosition = replayDisplayMs(replay);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanUpdate: (details) =>
+          ref.read(orbitCameraProvider.notifier).orbit(details.delta),
+      child: Row(
+        children: [
+          for (final (index, vehicle) in vehicles.indexed)
+            Expanded(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: _vehicleView(
+                      vehicle,
+                      camera,
+                      replay,
+                      displayPosition,
+                      showCompass: index == 0,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
-    // Replay smoothing also steadies the rotation: same smoothed recorded
-    // attitude the flight views use, so the orientation viewer stops
-    // jittering when the toggle is on. Raw replay and live stay untouched.
-    // With smoothing the rotation interpolates between packets at the
-    // display refresh rate via the vsync display clock.
+  Widget _vehicleView(
+    Vehicle vehicle,
+    OrbitCameraState camera,
+    ReplayState replay,
+    int? displayPosition, {
+    required bool showCompass,
+  }) {
+    final latest = ref.watch(vehicleFramesProvider(vehicle.id)).lastOrNull;
+    if (latest == null || !latest.hasValue(TelemetryField.attitude)) {
+      return const Center(child: WaitingForData());
+    }
+    final airframe = vehicle.stateForId(latest.fsmStateId);
+    final primary = ref
+        .watch(activeConnectorProvider)
+        .mission
+        .vehicles
+        .first
+        .id;
+    final recordedFrames = !replay.isActive || vehicle.id == primary
+        ? replay.frames
+        : ref.watch(replayVehicleFrameListProvider(vehicle.id));
+    final origin =
+        recordedFrames.firstOrNull?.receivedAtMs ?? replay.timelineStartMs;
+    final position =
+        (displayPosition ?? replay.positionMs) +
+        replay.timelineStartMs -
+        origin;
     final attitude = resolveDisplayAttitude(
       pitchDeg: latest.pitch,
       yawDeg: latest.yaw,
       rollDeg: latest.roll,
-      replay: replay,
-      positionMsOverride: replayDisplayMs(replay),
+      replay: replay.copyWith(frames: recordedFrames),
+      positionMsOverride: position,
     );
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onPanUpdate: (details) {
-        ref.read(orbitCameraProvider.notifier).orbit(details.delta);
-      },
-      child: RocketGpuView(
-        pitchDeg: attitude.pitchDeg,
-        yawDeg: attitude.yawDeg,
-        rollDeg: attitude.rollDeg,
-        cameraAzimuthDeg: camera.azimuthDeg,
-        cameraElevationDeg: camera.elevationDeg,
-        showNoseCone: showNoseCone,
-        showParachute: showParachute,
-      ),
+    return RocketGpuView(
+      showCompass: showCompass,
+      pitchDeg: attitude.pitchDeg,
+      yawDeg: attitude.yawDeg,
+      rollDeg: attitude.rollDeg,
+      cameraAzimuthDeg: camera.azimuthDeg,
+      cameraElevationDeg: camera.elevationDeg,
+      showNoseCone: airframe?.hasNosecone ?? true,
+      showParachute: airframe?.showsParachute ?? false,
+      satellite: vehicle.model == VehicleModel.satellite,
     );
   }
 }

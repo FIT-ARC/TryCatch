@@ -128,3 +128,15 @@ Terrain processing runs off the UI thread and is cached per launch site:
 * Impeller is the default desktop renderer on Flutter ≥ 3.47.
 * Flutter **3.50.4 (stable)**, Dart 3.14. The `flutter_gpu_shaders` build hook
   recompiles bundles at build time with the SDK's `impellerc`.
+
+
+## Vehicle tracks
+
+Flight views use one shared world origin and camera for the primary flight
+scene and the other vehicles' GPS trails. Vehicle colors identify trails and
+markers. The orientation tile gives each attitude-capable vehicle its own GPU
+viewport and uses the shared orbit direction across those viewports.
+
+The satellite terrain layers blend in a single drape mesh, preserving their feathered seams and the horizon fade. Terrain views omit the screen-space launch-site caption because it cannot be occluded by the terrain mesh.
+
+The atlas omits coarse terrain triangles fully covered by the opaque core of a finer tier. The overlap at the feathered transition remains.

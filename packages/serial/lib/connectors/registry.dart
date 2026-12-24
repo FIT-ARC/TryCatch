@@ -13,6 +13,7 @@ library;
 import 'brno_connector.dart';
 import 'connector.dart';
 import 'mock_connector.dart';
+import 'mock_multi_connector.dart';
 import 'segfault_connector.dart';
 import 'segfault_demo_connector.dart';
 
@@ -20,7 +21,7 @@ import 'segfault_demo_connector.dart';
 /// (this package is pure Dart): true in debug, false in profile/release.
 const bool isDevMode =
     !bool.fromEnvironment('dart.vm.product') &&
-        !bool.fromEnvironment('dart.vm.profile');
+    !bool.fromEnvironment('dart.vm.profile');
 
 /// The MOCK connector instance (original TryCatch format).
 const TelemetryConnector mockConnector = MockConnector();
@@ -41,6 +42,7 @@ const TelemetryConnector brnoConnector = BrnoConnector();
 /// [visibleConnectors] instead.
 const List<TelemetryConnector> allConnectors = [
   mockConnector,
+  MockMultiConnector(),
   brnoConnector,
   segfaultConnector,
   segfaultDemoConnector,
@@ -50,11 +52,12 @@ const List<TelemetryConnector> allConnectors = [
 /// are dev tools and only show in debug builds; release builds offer the
 /// SegFault firmwares alone.
 List<TelemetryConnector> get visibleConnectors => [
-      if (isDevMode) mockConnector,
-      if (isDevMode) brnoConnector,
-      segfaultConnector,
-      segfaultDemoConnector,
-    ];
+  if (isDevMode) mockConnector,
+  if (isDevMode) const MockMultiConnector(),
+  if (isDevMode) brnoConnector,
+  segfaultConnector,
+  segfaultDemoConnector,
+];
 
 /// Whether [id] is the dev-only MOCK connector.
 bool isMockConnectorId(String id) => id == mockConnector.id;
@@ -64,7 +67,9 @@ bool isBrnoConnectorId(String id) => id == brnoConnector.id;
 
 /// Whether [id] names a dev-only connector (MOCK or Brno).
 bool isDevOnlyConnectorId(String id) =>
-    isMockConnectorId(id) || isBrnoConnectorId(id);
+    isMockConnectorId(id) ||
+    isBrnoConnectorId(id) ||
+    id == const MockMultiConnector().id;
 
 /// Default connector id (used before the persisted setting loads and as a
 /// fallback for corrupt preferences).

@@ -49,6 +49,7 @@ class FlightEvent {
 
   /// Short human-readable name (connector event label).
   final String label;
+  final String? vehicleName;
 
   /// Human-readable transition subtitle, e.g. `Armed → Ascent`.
   final String transitionLabel;
@@ -66,6 +67,7 @@ class FlightEvent {
   const FlightEvent({
     required this.type,
     required this.label,
+    this.vehicleName,
     required this.transitionLabel,
     required this.frameIndex,
     required this.positionMs,
@@ -104,14 +106,22 @@ List<FlightEvent> detectFlightEvents(
   List<TelemetryFrame> frames, {
   List<ConnectorEventDef>? eventDefs,
   TelemetryConnector? connector,
+  int? timelineStartMs,
+  Vehicle? vehicle,
+  String? vehicleName,
 }) {
   final events = <FlightEvent>[];
   if (frames.length < 2) return events;
   final resolvedConnector = connector ?? mockConnector;
-  final defs = eventDefs ?? resolvedConnector.events;
-  String labelFor(int id) => resolvedConnector.stateForId(id).label;
-  final t0 = frames.first.receivedAtMs;
+  final defs = eventDefs ?? vehicle?.events ?? resolvedConnector.events;
+  String labelFor(int id) =>
+      vehicle?.stateForId(id)?.label ?? resolvedConnector.stateForId(id).label;
+  final t0 = timelineStartMs ?? frames.first.receivedAtMs;
   for (var i = 1; i < frames.length; i++) {
+    if (!frames[i - 1].hasValue(TelemetryField.fsm) ||
+        !frames[i].sampled(TelemetryField.fsm)) {
+      continue;
+    }
     final prev = frames[i - 1].fsmStateId;
     final curr = frames[i].fsmStateId;
     if (prev == curr) continue;
@@ -127,6 +137,7 @@ List<FlightEvent> detectFlightEvents(
       FlightEvent(
         type: flightEventTypeForDef(def),
         label: def.label,
+        vehicleName: vehicleName,
         transitionLabel: def.transitionLabel(labelFor, prev, curr),
         frameIndex: i,
         positionMs: frames[i].receivedAtMs - t0,

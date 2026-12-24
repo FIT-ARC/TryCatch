@@ -48,13 +48,12 @@ void main() {
     }
 
     testWidgets('live rows show ticking ages', (tester) async {
-      final sentAtMs = DateTime.now().millisecondsSinceEpoch - 12345;
       await pumpTile(
         tester,
         store: _NonEmptyStore.new,
         log: () => _StubLog([
           SentCommand(
-            tsUs: sentAtMs * 1000,
+            tsUs: DateTime.now().microsecondsSinceEpoch - 12345000,
             bytes: [0x54, 0x43, 0x01, 0x00],
             source: CommandSource.controlPanel,
           ),
@@ -90,8 +89,7 @@ void main() {
     });
 
     testWidgets('live hints when nothing was sent yet', (tester) async {
-      await pumpTile(
-          tester, store: _NonEmptyStore.new, log: _StubLog.empty);
+      await pumpTile(tester, store: _NonEmptyStore.new, log: _StubLog.empty);
       expect(find.text('No commands yet'), findsOneWidget);
     });
 

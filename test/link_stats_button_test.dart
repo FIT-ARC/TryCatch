@@ -7,6 +7,7 @@ import 'package:serial/serial.dart';
 import 'package:trycatch/core/format.dart';
 import 'package:trycatch/foundation/time/rate_series.dart';
 import 'package:trycatch/state/telemetry_provider.dart';
+import 'package:trycatch/state/mission_store.dart';
 import 'package:trycatch/theme/app_colors.dart';
 import 'package:trycatch/ui/components/link_stats_button.dart';
 
@@ -18,7 +19,7 @@ Future<void> _pumpButton(
   WidgetTester tester, {
   SerialWorkerStatus status = const SerialWorkerStatus(),
   Stream<LinkStats>? linkStats,
-  Stream<TelemetryFrame>? packets,
+  Stream<MissionPacket>? packets,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -27,7 +28,7 @@ Future<void> _pumpButton(
         linkStatsStreamProvider.overrideWith(
           (ref) => linkStats ?? const Stream.empty(),
         ),
-        telemetryStreamProvider.overrideWith(
+        missionPacketStreamProvider.overrideWith(
           (ref) => packets ?? const Stream.empty(),
         ),
       ],
@@ -42,11 +43,18 @@ Future<void> _pumpButton(
 
 void main() {
   group('LinkStatsButton (connection-agnostic)', () {
-    testWidgets('shows unknown B/s + stale age while disconnected',
-        (tester) async {
+    testWidgets('shows unknown byte count + stale age while disconnected', (
+      tester,
+    ) async {
       final t1 = DateTime.now().millisecondsSinceEpoch - 10000;
       await _pumpButton(
         tester,
+        packets: Stream.value(
+          MissionPacket(
+            receivedAtMs: t1,
+            data: const {'rocket': VehicleUpdate(battery: 4.1)},
+          ),
+        ),
         linkStats: Stream.fromIterable([
           LinkStats(timestampMs: t1),
           LinkStats(
@@ -61,7 +69,7 @@ void main() {
 
       expect(find.text('OFFLINE'), findsNothing);
       expect(find.textContaining(RegExp(r'ago')), findsOneWidget);
-      expect(find.text('150 B/s'), findsOneWidget);
+      expect(find.text('0 B'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -69,17 +77,25 @@ void main() {
       final t1 = DateTime.now().millisecondsSinceEpoch - 1000;
       await _pumpButton(
         tester,
+        packets: Stream.value(
+          MissionPacket(
+            receivedAtMs: t1,
+            data: const {'rocket': VehicleUpdate(battery: 4.1)},
+          ),
+        ),
         linkStats: Stream.fromIterable([
           LinkStats(timestampMs: t1),
           LinkStats(
             timestampMs: t1 + 500,
             totalBytes: 1100,
             matchedBytes: 1000,
+            garbageBytes: 100,
             matchedPackets: 20,
           ),
         ]),
       );
       expect(find.textContaining(RegExp(r'\d+\.\d pkt/s')), findsOneWidget);
+      expect(find.text('100 B'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -92,25 +108,34 @@ void main() {
     test('live rate while flowing, age past the 2 s window', () {
       final series = RateSeries();
       series.addSnapshot(const LinkStats(timestampMs: 1000, totalBytes: 100));
-      series.addSnapshot(const LinkStats(
-        timestampMs: 1500,
-        totalBytes: 700,
-        matchedBytes: 600,
-        matchedPackets: 3,
-      ));
+      series.addSnapshot(
+        const LinkStats(
+          timestampMs: 1500,
+          totalBytes: 700,
+          matchedBytes: 600,
+          matchedPackets: 3,
+        ),
+      );
       expect(series.label(nowMs: 1500), '6.0 pkt/s');
       expect(series.label(nowMs: 5500), '4.0 s ago');
     });
   });
 
   group('dead link signals red', () {
-    testWidgets('silent link reads red no matter the congestion',
-        (tester) async {
+    testWidgets('silent link reads red no matter the congestion', (
+      tester,
+    ) async {
       // Quiet frequency (150 B/s is mere activity) but stale link:
       // the pill must signal the dead link, not the quiet channel.
       final t1 = DateTime.now().millisecondsSinceEpoch - 10000;
       await _pumpButton(
         tester,
+        packets: Stream.value(
+          MissionPacket(
+            receivedAtMs: t1,
+            data: const {'rocket': VehicleUpdate(battery: 4.1)},
+          ),
+        ),
         linkStats: Stream.fromIterable([
           LinkStats(timestampMs: t1),
           LinkStats(
@@ -124,7 +149,7 @@ void main() {
       );
 
       expect(find.text('OFFLINE'), findsNothing);
-      expect(find.text('150 B/s'), findsOneWidget);
+      expect(find.text('0 B'), findsOneWidget);
       expect(find.textContaining(RegExp(r'ago')), findsOneWidget);
 
       final pills = tester.widgetList<Container>(
@@ -138,58 +163,21 @@ void main() {
       expect(pills, hasLength(1));
       final border =
           (pills.single.decoration as BoxDecoration).border as Border;
-      expect(
-        border.top.color,
-        AppColors.destructive.withValues(alpha: 0.5),
-      );
+      expect(border.top.color, AppColors.destructive.withValues(alpha: 0.5));
       expect(tester.takeException(), isNull);
     });
   });
 
-  group('linkStateColor', () {
-    test('neutral before any data ever arrived', () {
-      expect(
-        linkStateColor(
-            unmatchedBps: 0, packetsLive: false, hasData: false),
-        AppColors.mutedForeground,
-      );
-    });
-
-    test('dead link is red no matter the congestion', () {
-      for (final bps in [0.0, 150.0, 600.0]) {
-        expect(
-          linkStateColor(
-              unmatchedBps: bps, packetsLive: false, hasData: true),
-          AppColors.destructive,
-          reason: 'unmatched $bps B/s',
-        );
-      }
-    });
-
-    test('live link follows the congestion verdict', () {
-      expect(
-        linkStateColor(unmatchedBps: 0, packetsLive: true, hasData: true),
-        AppColors.success,
-      );
-      expect(
-        linkStateColor(
-            unmatchedBps: 150, packetsLive: true, hasData: true),
-        AppColors.warning,
-      );
-      expect(
-        linkStateColor(
-            unmatchedBps: 600, packetsLive: true, hasData: true),
-        AppColors.destructive,
-      );
-    });
+  test('link color follows property freshness', () {
+    expect(linkStateColor(recent: 0, total: 3), AppColors.destructive);
+    expect(linkStateColor(recent: 1, total: 3), AppColors.warning);
+    expect(linkStateColor(recent: 3, total: 3), AppColors.success);
   });
 
   group('formatPacketAge', () {
     test('formats ms / seconds / minutes', () {
-      expect(formatPacketAge(const Duration(milliseconds: 850)),
-          '850 ms ago');
-      expect(
-          formatPacketAge(const Duration(milliseconds: 3200)), '3.2 s ago');
+      expect(formatPacketAge(const Duration(milliseconds: 850)), '850 ms ago');
+      expect(formatPacketAge(const Duration(milliseconds: 3200)), '3.2 s ago');
       expect(formatPacketAge(const Duration(seconds: 125)), '2m 5s ago');
     });
   });

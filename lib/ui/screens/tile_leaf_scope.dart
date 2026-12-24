@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:serial/serial.dart' show Vehicle;
 
 import '../../state/workspace_models.dart' show leafCameraModeKey;
 import '../tiles/shared/flight_3d_common.dart'
@@ -8,6 +9,19 @@ export '../../state/workspace_models.dart' show leafCameraModeKey;
 export '../tiles/shared/flight_3d_common.dart'
     show FlightCameraMode, tryParseFlightCameraMode;
 
+const tileVehicleSetting = 'vehicleId';
+
+Vehicle selectedTileVehicle(
+  List<Vehicle> vehicles,
+  Map<String, String> settings,
+) {
+  final id = settings[tileVehicleSetting];
+  return vehicles.firstWhere(
+    (vehicle) => vehicle.id == id,
+    orElse: () => vehicles.first,
+  );
+}
+
 /// Carries one workspace leaf's identity and persisted settings down to its
 /// tile, so stateful tiles (the 3D flight views' camera mode) can restore
 /// their selection from the save file and report changes back for
@@ -16,6 +30,7 @@ export '../tiles/shared/flight_3d_common.dart'
 class TileLeafScope extends InheritedWidget {
   /// Stable id of the leaf hosting the tile.
   final String tileId;
+  final Map<String, String> settings;
 
   /// Persisted camera mode for the 3D flight tiles, or `null` when the leaf
   /// stores none (fresh tile → default mode).
@@ -29,6 +44,7 @@ class TileLeafScope extends InheritedWidget {
     super.key,
     required this.tileId,
     required super.child,
+    this.settings = const {},
     this.cameraMode,
     this.onCameraMode,
   });
@@ -40,19 +56,21 @@ class TileLeafScope extends InheritedWidget {
     required Map<String, String> settings,
     required ValueChanged<FlightCameraMode>? onCameraMode,
     required Widget child,
-  }) =>
-      TileLeafScope(
-        key: key,
-        tileId: tileId,
-        cameraMode: tryParseFlightCameraMode(settings[leafCameraModeKey]),
-        onCameraMode: onCameraMode,
-        child: child,
-      );
+  }) => TileLeafScope(
+    key: key,
+    tileId: tileId,
+    settings: settings,
+    cameraMode: tryParseFlightCameraMode(settings[leafCameraModeKey]),
+    onCameraMode: onCameraMode,
+    child: child,
+  );
 
   static TileLeafScope? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<TileLeafScope>();
 
   @override
   bool updateShouldNotify(covariant TileLeafScope oldWidget) =>
-      tileId != oldWidget.tileId || cameraMode != oldWidget.cameraMode;
+      tileId != oldWidget.tileId ||
+      cameraMode != oldWidget.cameraMode ||
+      settings != oldWidget.settings;
 }

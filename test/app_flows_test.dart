@@ -13,6 +13,7 @@ import 'package:trycatch/session/flight_reset.dart';
 import 'package:trycatch/services/recording_repository.dart';
 import 'package:trycatch/state/channel_health_provider.dart';
 import 'package:trycatch/state/replay_controller.dart';
+import 'package:trycatch/state/mission_store.dart';
 import 'package:trycatch/state/telemetry_provider.dart';
 import 'package:trycatch/state/telemetry_store.dart';
 import 'package:trycatch/state/launch_site_store.dart';
@@ -82,6 +83,7 @@ void main() {
     // subscriptions so status/frames/link-stats flow without widgets.
     container.listen(serialStatusProvider, (_, _) {});
     container.listen(telemetryStreamProvider, (_, _) {});
+    container.listen(missionPacketStreamProvider, (_, _) {});
     container.listen(linkStatsStreamProvider, (_, _) {});
     container.listen(commandEventsProvider, (_, _) {});
     container.listen(serialErrorsProvider, (_, _) {});
@@ -177,6 +179,109 @@ void main() {
       expect(entry.status, CommandStatus.failed);
     });
   });
+
+  test(
+    'mixed mission keeps independent samples through live and replay',
+    () async {
+      final container = newContainer();
+      final config = container.read(serialConfigProvider.notifier);
+      final mission = container.read(missionStoreProvider.notifier);
+      container.read(telemetryStoreProvider);
+      final directory = await Directory.systemTemp.createTemp('multi_mission_');
+      final path = '${directory.path}${Platform.pathSeparator}mixed.bin';
+      const satellite = (
+        vehicleId: 'satellite',
+        property: TelemetryField.battery,
+      );
+      const rocket = (
+        vehicleId: 'rocket',
+        property: TelemetryField.baroAltitude,
+      );
+
+      try {
+        await config.setConnector('mock-multi');
+        config.setPort('MOCK-MUL');
+        config.connect();
+        await waitFor(() => worker.currentStatus.isConnected);
+        worker.send(
+          StartRecordingCommand(
+            filePath: path,
+            launch: const LaunchRef(
+              latitude: 49,
+              longitude: 16,
+              mslM: 403,
+              name: 'Pad',
+            ),
+            connectorId: 'mock-multi',
+          ),
+        );
+        await waitFor(() => worker.currentStatus.isRecording);
+        final recordingStartedMs = DateTime.now().millisecondsSinceEpoch;
+        await waitFor(
+          () =>
+              mission
+                  .builtIn(satellite)
+                  .any((sample) => sample.receivedAtMs > recordingStartedMs) &&
+              mission.receptions.any(
+                (packet) =>
+                    packet.data.isEmpty &&
+                    packet.receivedAtMs > recordingStartedMs,
+              ),
+        );
+        expect(
+          mission.builtIn(rocket).length,
+          greaterThan(mission.builtIn(satellite).length),
+        );
+        expect(container.read(telemetryStoreProvider).latest, isNotNull);
+        worker.send(const StopRecordingCommand());
+        await waitFor(() => !worker.currentStatus.isRecording);
+        await disconnect(container);
+
+        final replay = container.read(replayProvider.notifier);
+        await replay.play(path);
+        replay.pause();
+        final state = container.read(replayProvider);
+        expect(state.packets.any((packet) => packet.data.isEmpty), isTrue);
+        final samples = container.read(replayBuiltInSeriesProvider(satellite));
+        expect(samples.isNotEmpty, isTrue);
+        expect(
+          container.read(
+            replayCustomSeriesProvider((
+              vehicleId: 'rocket',
+              propertyId: CustomProperty.hall.id,
+            )),
+          ),
+          isNotEmpty,
+        );
+        final firstSatelliteMs =
+            samples.first.receivedAtMs - state.timelineStartMs;
+        replay.seek(0);
+        expect(samples.splitAt(state.timelineStartMs).$1, isEmpty);
+        replay.seek(firstSatelliteMs);
+        expect(
+          samples
+              .splitAt(
+                state.timelineStartMs +
+                    container.read(replayProvider).positionMs,
+              )
+              .$1,
+          [samples.first],
+        );
+        replay.clear();
+        mission.clear();
+        mission.clear();
+        expect(mission.receptions, isEmpty);
+        expect(mission.builtIn(satellite), isEmpty);
+      } finally {
+        if (worker.currentStatus.isRecording) {
+          worker.send(const StopRecordingCommand());
+          await waitFor(() => !worker.currentStatus.isRecording);
+        }
+        if (worker.currentStatus.isConnected) await disconnect(container);
+        await directory.delete(recursive: true);
+      }
+    },
+  );
 
   group('record → file → replay', () {
     test('round trip preserves frames, site, connector and commands', () async {

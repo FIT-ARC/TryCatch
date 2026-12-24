@@ -20,7 +20,7 @@
 ## 2. Flight clear: one entry
 
 * `lib/session/flight_reset.dart` `FlightReset.clearFlight(ref)` is the
-  only Clear-buffers path. Order: replay, telemetry, commands, channel.
+  only Clear-buffers path. Order: replay, primary telemetry, mission telemetry, commands, channel.
 * Toasts are feedback, not flight — never cleared here.
 * Adding a flight-scoped store: extend `SessionStore`, add one line to
   `FlightReset`, and cover it in `test/app_flows_test.dart`.
@@ -133,7 +133,19 @@
 * `ToastStore` ids are per-launch ints (ephemeral, dismiss identity);
   persisted entity ids use `Ids.next(prefix)`.
 
-## 11. Runtime boundaries
+## 11. Mission data
+
+* Connectors declare vehicle and downlink topology in `Mission` and decode
+  `MissionPacket`s. An omitted property adds no sample. Packet traces are
+  observations and may contain hops with unknown RSSI.
+* `MissionStore` owns live per-property samples and packet receptions. Replay
+  retains decoded mission packets on its recorded timeline. Frame projections
+  supply per-vehicle flight views and preserve the identity of sampled fields.
+* Define connector-specific numeric properties with `CustomProperty`. Their
+  line charts use `TimeSeriesChart`. Custom tiles persist the property ID on the
+  workspace leaf.
+
+## 12. Runtime boundaries
 
 * Select a launch site before any connection, recording or command action.
   Disconnect/stop remain available for recovery.

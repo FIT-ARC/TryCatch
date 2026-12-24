@@ -6,10 +6,10 @@ import 'package:serial/serial.dart';
 
 import '../../core/format.dart';
 import '../../state/telemetry_store.dart';
+import '../../state/vehicle_frames_provider.dart';
 import '../../theme/app_colors.dart';
-import '../components/centered_stat.dart';
+import 'shared/vehicle_values.dart';
 import '../components/connector_gate.dart';
-import '../components/waiting_for_data.dart';
 
 /// Peak barometric altitude (m AGL) reached in the current session.
 ///
@@ -22,27 +22,31 @@ class MaxAltitudeTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final unsupported = ref
-        .watch(activeConnectorProvider)
-        .unsupportedPlaceholder(TelemetryField.baroAltitude);
-    if (unsupported != null) return unsupported;
-    final state = ref.watch(
-      telemetryStoreProvider.select(
-        (s) => (empty: s.history.isEmpty, maxAltitude: s.maxAltitude),
-      ),
-    );
-    if (state.empty) {
-      return const Center(child: WaitingForData());
+    final connector = ref.watch(activeConnectorProvider);
+    const field = TelemetryField.baroAltitude;
+    final primaryId = connector.mission.vehicles.first.id;
+    final readouts = <VehicleReadout>[];
+    for (final vehicle in connector.mission.vehicles) {
+      if (!vehicle.properties.contains(field)) continue;
+      final frames = ref.watch(vehicleFramesProvider(vehicle.id));
+      double? altitude;
+      for (final frame in frames) {
+        if (frame.sampled(field) &&
+            (altitude == null || frame.baroAltitude > altitude)) {
+          altitude = frame.baroAltitude;
+        }
+      }
+      if (altitude != null && vehicle.id == primaryId) {
+        altitude = ref.watch(
+          telemetryStoreProvider.select((state) => state.maxAltitude),
+        );
+      }
+      readouts.add((
+        vehicle: vehicle,
+        value: altitude == null ? null : formatAltitudeM(altitude),
+      ));
     }
-    final maxAlt = state.maxAltitude;
-
-    // No headline label — the card header already says what this is.
-    // CenteredValue scale-downs in short tiles, so no extra breakpoint.
-    return Center(
-      child: CenteredValue(
-        value: formatAltitudeM(maxAlt),
-        valueColor: AppColors.seriesAltitude,
-      ),
-    );
+    if (readouts.isEmpty) return connector.unsupportedPlaceholder(field)!;
+    return VehicleValues(readouts: readouts, color: AppColors.seriesAltitude);
   }
 }

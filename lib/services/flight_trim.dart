@@ -119,8 +119,16 @@ Future<DecodedFlight> decodeRecordingFrames(String path) async {
   final chunks = await readRecordingChunks(path);
   final parser = connector.createParser();
   final frames = <TelemetryFrame>[];
+  final primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
   for (final chunk in chunks) {
-    frames.addAll(parser.feed(chunk.payload, timestampMs: chunk.tsMs));
+    for (final packet in connector.decodePackets(
+      parser,
+      chunk.payload,
+      timestampMs: chunk.tsMs,
+    )) {
+      final frame = primary.project(packet);
+      if (frame != null) frames.add(frame);
+    }
   }
   return frames.isNotEmpty ? DecodedFlight(frames) : const DecodedFlight([]);
 }
@@ -137,8 +145,16 @@ Future<DecodedFlight> decodeRecordingFramesFromBytes(Uint8List bytes) async {
   }
   final parser = connector.createParser();
   final frames = <TelemetryFrame>[];
+  final primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
   for (final chunk in data.chunks) {
-    frames.addAll(parser.feed(chunk.payload, timestampMs: chunk.tsMs));
+    for (final packet in connector.decodePackets(
+      parser,
+      chunk.payload,
+      timestampMs: chunk.tsMs,
+    )) {
+      final frame = primary.project(packet);
+      if (frame != null) frames.add(frame);
+    }
   }
   return frames.isNotEmpty ? DecodedFlight(frames) : const DecodedFlight([]);
 }
@@ -194,7 +210,7 @@ List<AltitudePoint> buildAltProfile(List<TelemetryFrame> frames) {
 List<TrackPoint> buildTrackProfile(List<TelemetryFrame> frames) {
   final fixes = [
     for (final f in frames)
-      if (f.gpsHasFix)
+      if (f.gpsHasFix && f.sampled(TelemetryField.gpsPosition))
         TrackPoint(lat: f.latitude, lon: f.longitude, alt: f.baroAltitude),
   ];
   return [

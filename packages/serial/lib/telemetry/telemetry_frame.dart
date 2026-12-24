@@ -3,6 +3,8 @@ library;
 
 import 'dart:math' as math;
 
+import '../connectors/connector.dart' show TelemetryField;
+
 /// Flight software finite state machine states reported by the MOCK rocket.
 ///
 /// Wire values are the `id` of each state; ordering of the enum must not be
@@ -57,18 +59,16 @@ enum FsmState {
 
   /// Whether the nosecone is on in this state.
   bool get hasNosecone => switch (this) {
-        FsmState.idle ||
-        FsmState.armed ||
-        FsmState.ascent ||
-        FsmState.debugLocked =>
-          true,
-        FsmState.apogee ||
-        FsmState.parachute ||
-        FsmState.landed ||
-        FsmState.debugUnlocked ||
-        FsmState.unknown =>
-          false,
-      };
+    FsmState.idle ||
+    FsmState.armed ||
+    FsmState.ascent ||
+    FsmState.debugLocked => true,
+    FsmState.apogee ||
+    FsmState.parachute ||
+    FsmState.landed ||
+    FsmState.debugUnlocked ||
+    FsmState.unknown => false,
+  };
 
   /// Whether the parachute is deployed in this state. True under the open
   /// canopy ([parachute]) and after touchdown ([landed], collapsed on the
@@ -83,8 +83,10 @@ enum FsmState {
   bool get showsParachute => this == FsmState.parachute;
 
   /// Maps a wire value to a state, falling back to [unknown].
-  static FsmState fromId(int id) =>
-      FsmState.values.firstWhere((s) => s.id == id, orElse: () => FsmState.unknown);
+  static FsmState fromId(int id) => FsmState.values.firstWhere(
+    (s) => s.id == id,
+    orElse: () => FsmState.unknown,
+  );
 }
 
 /// Bit positions inside the telemetry frame's flags byte.
@@ -120,6 +122,14 @@ abstract final class FrameFlags {
 ///   - `yaw`   — compass heading the nose points towards (0–360°)
 ///   - `roll`  — spin about the longitudinal axis (deg, unbounded)
 class TelemetryFrame {
+  /// Fields sampled at this frame's time in a projected vehicle snapshot.
+  final Set<TelemetryField>? updatedFields;
+  final Set<TelemetryField>? availableFields;
+
+  bool sampled(TelemetryField field) => updatedFields?.contains(field) ?? true;
+  bool hasValue(TelemetryField field) =>
+      availableFields?.contains(field) ?? true;
+
   /// Wall-clock time the frame was parsed (Unix epoch, ms).
   final int receivedAtMs;
 
@@ -198,8 +208,11 @@ class TelemetryFrame {
   double altitudeMsl(double groundMsl) => groundMsl + baroAltitude;
 
   /// Total (3D) speed in m/s.
-  double get speedTotal =>
-      _sqrt(velocityNorth * velocityNorth + velocityEast * velocityEast + velocityUp * velocityUp);
+  double get speedTotal => _sqrt(
+    velocityNorth * velocityNorth +
+        velocityEast * velocityEast +
+        velocityUp * velocityUp,
+  );
 
   /// Horizontal (ground) speed in m/s.
   double get speedHorizontal =>
@@ -222,6 +235,8 @@ class TelemetryFrame {
 
   const TelemetryFrame({
     this.receivedAtMs = 0,
+    this.updatedFields,
+    this.availableFields,
     this.flags = 0,
     this.sequence = 0,
     this.latitude = 0,

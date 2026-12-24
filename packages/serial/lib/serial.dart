@@ -3,6 +3,8 @@ library;
 
 export 'connectors/brno_connector.dart';
 export 'connectors/connector.dart';
+export 'connectors/mission.dart';
+export 'connectors/primary_vehicle_projection.dart';
 export 'connectors/mock_connector.dart';
 export 'connectors/registry.dart';
 export 'connectors/segfault_connector.dart';
@@ -12,6 +14,8 @@ export 'hardware/mock.dart';
 export 'hardware/mock_bq.dart';
 export 'hardware/mock_brno.dart';
 export 'hardware/mock_dc.dart';
+export 'hardware/mock_multi.dart';
+export 'connectors/mock_multi_connector.dart';
 export 'hardware/real.dart';
 export 'io/file_parser.dart';
 export 'io/packet_parser.dart';
@@ -33,6 +37,7 @@ import 'hardware/mock.dart';
 import 'hardware/mock_bq.dart';
 import 'hardware/mock_brno.dart';
 import 'hardware/mock_dc.dart';
+import 'hardware/mock_multi.dart';
 import 'hardware/real.dart';
 
 /// Unified serial communication service coordinating physical hardware
@@ -43,6 +48,7 @@ class SerialService {
   final MockSerialPort _mockPort = MockSerialPort();
   final MockBqSerialPort _mockBqPort = MockBqSerialPort();
   final MockBrnoSerialPort _mockBrnoPort = MockBrnoSerialPort();
+  final _mockMultiPort = MockMultiSerialPort();
   final MockDcSerialPort _mockDcPort = MockDcSerialPort();
 
   StreamSubscription<Uint8List>? _realSubscription;
@@ -81,6 +87,8 @@ class SerialService {
         MockBqSerialPort.portName,
         MockBrnoSerialPort.portName,
         MockDcSerialPort.portName,
+        MockMultiSerialPort.portName,
+        MockMultiSerialPort.impairedPortName,
       ],
       ...physical,
     ];
@@ -91,10 +99,14 @@ class SerialService {
       portName == MockSerialPort.portName ||
       portName == MockBqSerialPort.portName ||
       portName == MockBrnoSerialPort.portName ||
-      portName == MockDcSerialPort.portName;
+      portName == MockDcSerialPort.portName ||
+      MockMultiSerialPort.matches(portName);
 
   /// Whether a connection is currently active (physical or virtual).
   bool get isConnected {
+    if (MockMultiSerialPort.matches(_activeMockName ?? '')) {
+      return _mockMultiPort.isConnected;
+    }
     if (_activeMockName == MockBqSerialPort.portName) {
       return _mockBqPort.isConnected;
     }
@@ -115,14 +127,22 @@ class SerialService {
 
     if (SerialService.isMockPortName(portName)) {
       _activeMockName = portName;
+      if (MockMultiSerialPort.matches(portName)) {
+        _mockSubscription = _mockMultiPort.byteStream.listen(
+          _byteStreamController.add,
+        );
+        return _mockMultiPort.connect(
+          impaired: portName == MockMultiSerialPort.impairedPortName,
+        );
+      }
       final isBq = portName == MockBqSerialPort.portName;
       final isBrno = portName == MockBrnoSerialPort.portName;
       final isDc = portName == MockDcSerialPort.portName;
       final mockStream = isBq
           ? _mockBqPort.byteStream
           : (isBrno
-              ? _mockBrnoPort.byteStream
-              : (isDc ? _mockDcPort.byteStream : _mockPort.byteStream));
+                ? _mockBrnoPort.byteStream
+                : (isDc ? _mockDcPort.byteStream : _mockPort.byteStream));
       _mockSubscription = mockStream.listen((data) {
         if (_isMockActive) {
           _byteStreamController.add(data);
@@ -160,6 +180,7 @@ class SerialService {
       _mockBqPort.disconnect();
       _mockBrnoPort.disconnect();
       _mockDcPort.disconnect();
+      _mockMultiPort.disconnect();
       _activeMockName = null;
     } else {
       _realPort.disconnect();
@@ -169,6 +190,9 @@ class SerialService {
   /// Transmits raw [bytes] over the active connection.
   bool sendBytes(Uint8List bytes) {
     if (!isConnected) return false;
+    if (MockMultiSerialPort.matches(_activeMockName ?? '')) {
+      return _mockMultiPort.sendBytes(bytes);
+    }
     if (_activeMockName == MockBqSerialPort.portName) {
       return _mockBqPort.sendBytes(bytes);
     }

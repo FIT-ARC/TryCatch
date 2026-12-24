@@ -24,7 +24,7 @@ flowchart LR
 | 6 | 2 | flags | u16 | bit0 = site present, bit1 = stats present |
 | 8 | 8 | startMicros | i64 | First chunk timestamp, µs epoch |
 | 16 | 8 | endMicros | i64 | Last chunk timestamp |
-| 24 | 8 | packetCount | u64 | Valid decoded frames |
+| 24 | 8 | packetCount | u64 | Valid decoded receptions, including trace-only packets |
 | 32 | 4 | maxBaroAltM | f32 | Peak baro altitude, m AGL |
 | 36 | 4 | maxSpeedMps | f32 | Peak total speed, m/s |
 | 40 | 4 | maxAccelMps2 | f32 | Peak total accel, m/s² |

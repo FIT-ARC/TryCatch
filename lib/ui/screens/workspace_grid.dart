@@ -3,6 +3,10 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:serial/serial.dart' show CustomProperty, Vehicle;
+
+import '../../state/connector_provider.dart';
+import '../tiles/custom_value_tile.dart';
 
 import '../../theme/app_colors.dart';
 import '../components/app_card.dart';
@@ -92,6 +96,9 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
       return _EmptyWorkspace(onAddTile: () => showTilePicker(context, ref));
     }
 
+    final mission = ref.watch(activeConnectorProvider).mission;
+    final vehicles = mission.vehicles;
+    final customProperties = missionCustomProperties(mission);
     return Padding(
       padding: const EdgeInsets.all(AppDimens.outerPadding),
       child: LayoutBuilder(
@@ -114,6 +121,8 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
                     workspace: workspace,
                     tileId: entry.key,
                     rect: entry.value,
+                    customProperties: customProperties,
+                    vehicles: vehicles,
                     // Show swap-target highlight only for centre-zone drops.
                     swapTarget: _dropTargetId == entry.key && _dropZone == null,
                   ),
@@ -166,6 +175,8 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
     required Workspace workspace,
     required String tileId,
     required Rect2 rect,
+    required List<CustomProperty> customProperties,
+    required List<Vehicle> vehicles,
     required bool swapTarget,
   }) {
     final tileType = _typeOf(workspace, tileId);
@@ -173,13 +184,34 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
     if (descriptor == null) return const SizedBox.shrink();
 
     final isDragged = _dragLeafId == tileId;
+    final settings =
+        workspace.leafOf(tileId)?.settings ?? const <String, String>{};
+    final customGraph = tileType == 'custom_value_graph';
+    final properties = customGraph || tileType == 'custom_value'
+        ? customProperties
+        : const <CustomProperty>[];
+    final property = selectedCustomProperty(properties, settings);
+    final vehiclePicker = const {
+      'highlights',
+      'nosecone',
+      'onboard_camera',
+    }.contains(tileType);
+    final options = [
+      for (final property in properties) (id: property.id, name: property.name),
+      if (vehiclePicker)
+        for (final vehicle in vehicles)
+          (id: vehicle.id, name: vehicle.node.name),
+    ];
+    final selectedId = vehiclePicker
+        ? selectedTileVehicle(vehicles, settings).id
+        : property?.id;
 
     // Leaf identity + persisted settings ride down to the tile: stateful
     // tiles (the 3D flight views' camera mode) restore their selection and
     // report changes back so the save file follows the live UI.
     final tile = TileLeafScope.fromSettings(
       tileId: tileId,
-      settings: workspace.leafOf(tileId)?.settings ?? const {},
+      settings: settings,
       onCameraMode: (mode) =>
           ref.read(workspaceProvider.notifier).setTileCameraMode(tileId, mode),
       child: descriptor.builder(context),
@@ -187,7 +219,11 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
 
     Widget card = AppCard(
       fillChild: true,
-      title: descriptor.title,
+      title: property == null
+          ? descriptor.title
+          : customGraph
+          ? '${property.name} Chart'
+          : property.name,
       borderColor: isDragged || swapTarget ? AppColors.primary : null,
       padding: descriptor.immersive ? EdgeInsets.zero : null,
       trailing: widget.editMode
@@ -195,6 +231,11 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
               tileId: tileId,
               tileWidth: rect.width,
               swapTarget: swapTarget,
+              options: options,
+              selectedId: selectedId,
+              setting: vehiclePicker
+                  ? tileVehicleSetting
+                  : customPropertySetting,
             )
           : null,
       child: widget.editMode ? AbsorbPointer(child: tile) : tile,
@@ -913,11 +954,17 @@ class _EditHeaderActions extends ConsumerWidget {
   final String tileId;
   final double tileWidth;
   final bool swapTarget;
+  final List<({String id, String name})> options;
+  final String? selectedId;
+  final String setting;
 
   const _EditHeaderActions({
     required this.tileId,
     required this.tileWidth,
     required this.swapTarget,
+    required this.options,
+    required this.selectedId,
+    required this.setting,
   });
 
   static const double _collapseBelow = 320;
@@ -928,7 +975,7 @@ class _EditHeaderActions extends ConsumerWidget {
     void change() => showTilePicker(context, ref, changeTileId: tileId);
     void remove() => notifier.removeTile(tileId);
 
-    if (swapTarget || tileWidth < _collapseBelow) {
+    if (swapTarget || tileWidth < _collapseBelow || options.isNotEmpty) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -937,7 +984,7 @@ class _EditHeaderActions extends ConsumerWidget {
               padding: const EdgeInsets.only(right: 2),
               child: Icon(Icons.swap_horiz, size: 16, color: AppColors.primary),
             ),
-          PopupMenuButton<String>(
+          PopupMenuButton<VoidCallback>(
             tooltip: 'Tile actions',
             icon: Icon(
               Icons.more_horiz,
@@ -945,18 +992,19 @@ class _EditHeaderActions extends ConsumerWidget {
               color: AppColors.mutedForeground,
             ),
             padding: EdgeInsets.zero,
-            onSelected: (value) {
-              switch (value) {
-                case 'change':
-                  change();
-                case 'remove':
-                  remove();
-              }
-            },
-            itemBuilder: (context) => const [
+            onSelected: (action) => action(),
+            itemBuilder: (context) => [
+              for (final option in options)
+                CheckedPopupMenuItem<VoidCallback>(
+                  value: () =>
+                      notifier.setTileSetting(tileId, setting, option.id),
+                  checked: selectedId == option.id,
+                  child: Text(option.name),
+                ),
+              if (options.isNotEmpty) const PopupMenuDivider(),
               PopupMenuItem(
-                value: 'change',
-                child: Row(
+                value: change,
+                child: const Row(
                   children: [
                     Icon(Icons.swap_horiz, size: 16),
                     SizedBox(width: 8),
@@ -965,8 +1013,8 @@ class _EditHeaderActions extends ConsumerWidget {
                 ),
               ),
               PopupMenuItem(
-                value: 'remove',
-                child: Row(
+                value: remove,
+                child: const Row(
                   children: [
                     Icon(Icons.delete_outline, size: 16),
                     SizedBox(width: 8),

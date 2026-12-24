@@ -102,6 +102,7 @@ class Flight3dShell extends StatefulWidget {
   final VoidCallback onResetZoom;
   final ValueChanged<Offset> onOrbit;
   final List<Widget> extraOverlays;
+  final List<Widget> cameraButtons;
 
   const Flight3dShell({
     super.key,
@@ -114,6 +115,7 @@ class Flight3dShell extends StatefulWidget {
     required this.onResetZoom,
     required this.onOrbit,
     this.extraOverlays = const [],
+    this.cameraButtons = const [],
   }) : assert(
          painter != null || child != null,
          'Flight3dShell needs a painter or a child',
@@ -169,12 +171,17 @@ class _Flight3dShellState extends State<Flight3dShell> {
           ),
         ),
         // Camera mode buttons (zoom lives in wheel/pinch/double-tap only).
-        if (widget.modes.isNotEmpty)
+        if (widget.modes.isNotEmpty || widget.cameraButtons.isNotEmpty)
           Positioned(
             right: 8,
             top: 8,
             child: Column(
               children: [
+                for (final button in widget.cameraButtons)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: button,
+                  ),
                 for (final m in widget.modes)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 6),

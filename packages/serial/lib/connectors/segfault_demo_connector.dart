@@ -207,9 +207,8 @@ class SegfaultDemoConnector extends TelemetryConnector {
     TelemetryField.gyro,
     TelemetryField.attitude,
     TelemetryField.battery,
-    TelemetryField.hall,
     TelemetryField.fsm,
-  });
+  }, hallSensor: true);
 
   /// Base position the demo firmware reports with zero GPS offsets.
   /// Re-exported for tests/consumers that need the "pinned" coordinate.

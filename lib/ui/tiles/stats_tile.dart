@@ -1,3 +1,4 @@
+import '../../theme/app_colors.dart';
 import '../../state/connector_provider.dart';
 
 import 'package:dead_reckoning/dead_reckoning.dart' show haversineDistanceM;
@@ -8,6 +9,8 @@ import 'package:serial/serial.dart';
 import '../../core/format.dart';
 import '../../state/replay_controller.dart';
 import '../../state/telemetry_store.dart';
+import '../../state/vehicle_frames_provider.dart';
+import '../../state/launch_site_store.dart' show LaunchSite;
 import '../components/connector_gate.dart';
 import '../components/position_readout.dart';
 import '../components/waiting_for_data.dart';
@@ -28,16 +31,49 @@ class StatsTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final unsupported = ref
-        .watch(activeConnectorProvider)
-        .unsupportedPlaceholder(TelemetryField.gpsPosition);
-    if (unsupported != null) return unsupported;
-    final state = ref.watch(telemetryStoreProvider);
+    final connector = ref.watch(activeConnectorProvider);
+    final vehicles = connector.mission.vehicles
+        .where(
+          (vehicle) => vehicle.properties.contains(TelemetryField.gpsPosition),
+        )
+        .toList(growable: false);
+    if (vehicles.isEmpty) {
+      return connector.unsupportedPlaceholder(TelemetryField.gpsPosition)!;
+    }
     final replaying = ref.watch(replayProvider.select((s) => s.isActive));
-    final latest = state.latest;
     final site = ref.watch(effectiveLaunchSiteProvider);
+    final panels = [
+      for (final vehicle in vehicles)
+        (
+          vehicle: vehicle,
+          frame: ref.watch(vehicleFramesProvider(vehicle.id)).lastOrNull,
+        ),
+    ];
+    if (panels.length == 1) {
+      return _readout(panels.single.frame, site, replaying);
+    }
+    return Row(
+      children: [
+        for (final panel in panels)
+          Expanded(
+            child: _readout(
+              panel.frame,
+              site,
+              replaying,
+              vehicle: panel.vehicle,
+            ),
+          ),
+      ],
+    );
+  }
 
-    if (latest == null) {
+  Widget _readout(
+    TelemetryFrame? latest,
+    LaunchSite? site,
+    bool replaying, {
+    Vehicle? vehicle,
+  }) {
+    if (latest == null || !latest.hasValue(TelemetryField.gpsPosition)) {
       return Center(child: WaitingForData());
     }
 
@@ -62,6 +98,8 @@ class StatsTile extends ConsumerWidget {
     final fix = latest.gpsHasFix ? 'Fix' : 'No fix';
 
     return PositionReadout(
+      vehicleName: vehicle?.node.name,
+      vehicleColor: vehicle == null ? null : Color(vehicle.colorArgb),
       coords: latest.gpsHasFix
           ? formatLatLon(latest.latitude, latest.longitude)
           : '—',
@@ -82,6 +120,7 @@ class StatsTile extends ConsumerWidget {
             tooltip: 'Horizontal distance from the launch site',
           ),
       ],
+      footerColor: linkStale ? AppColors.warning : null,
       footer: (text: linkStale ? '$fix · Stale' : fix, tooltip: null),
     );
   }

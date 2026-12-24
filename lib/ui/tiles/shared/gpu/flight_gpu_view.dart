@@ -8,14 +8,17 @@ import '../../../../foundation/async_gate.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_scene/scene.dart' as fs;
+import 'package:serial/serial.dart' show VehicleModel;
 import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vector_math/vector_math_64.dart' as vm64;
 
 import '../../../../theme/app_colors.dart';
 import '../flight_3d_common.dart';
+import '../flight_vehicle_tracks.dart';
 import '../rocket_mesh.dart' show RocketMesh;
 import '../satellite_ground.dart';
 import '../tile_io.dart' show satelliteAttribution;
+import '../slippy_math.dart' show satFeatherStart;
 import './rocket_gpu_data.dart';
 import './scene_resources.dart';
 import './terrain_gpu_data.dart';
@@ -65,6 +68,8 @@ vm.Vector4 toEngineColor(Color c) => vm.Vector4(c.r, c.g, c.b, c.a);
 class FlightGpuView extends StatefulWidget {
   final FlightScene scene;
   final FlightLens lens;
+  final int? primaryColorArgb;
+  final List<FlightVehicleTrack> vehicleTracks;
 
   /// Satellite drape, when imagery is loaded. Null renders the plain grid.
   final SatelliteTerrain? terrain;
@@ -79,6 +84,8 @@ class FlightGpuView extends StatefulWidget {
     super.key,
     required this.scene,
     required this.lens,
+    this.primaryColorArgb,
+    this.vehicleTracks = const [],
     this.terrain,
     this.meshes,
     this.anchor,
@@ -100,6 +107,8 @@ class _FlightGpuViewState extends State<FlightGpuView> {
       builder: (context) => _EngineFlightGpuView(
         scene: widget.scene,
         lens: widget.lens,
+        primaryColorArgb: widget.primaryColorArgb,
+        vehicleTracks: widget.vehicleTracks,
         terrain: widget.terrain,
         meshes: widget.meshes,
         anchor: widget.anchor,
@@ -115,6 +124,8 @@ class _FlightGpuViewState extends State<FlightGpuView> {
 class _EngineFlightGpuView extends StatefulWidget {
   final FlightScene scene;
   final FlightLens lens;
+  final int? primaryColorArgb;
+  final List<FlightVehicleTrack> vehicleTracks;
   final SatelliteTerrain? terrain;
   final TerrainMeshSet? meshes;
   final FlightAnchor? anchor;
@@ -124,6 +135,8 @@ class _EngineFlightGpuView extends StatefulWidget {
   const _EngineFlightGpuView({
     required this.scene,
     required this.lens,
+    this.primaryColorArgb,
+    this.vehicleTracks = const [],
     this.terrain,
     this.meshes,
     this.anchor,
@@ -142,6 +155,7 @@ class _EngineFlightGpuView extends StatefulWidget {
 class _TerrainDrape {
   TerrainMeshSet? source;
   fs.MeshGeometry? drape;
+  bool? clippedTiers;
   Future<fs.Texture2D>? textureFuture;
   fs.Texture2D? texture;
   Future<void>? meshFuture;
@@ -189,7 +203,7 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
   late final fs.Material _gridMaterial = fs.UnlitMaterial()
     ..baseColorFactor = vm.Vector4(0.42, 0.45, 0.5, 1.0)
     ..doubleSided = true;
-  late final fs.Material _trailLineMaterial = fs.UnlitMaterial()
+  late final fs.UnlitMaterial _trailLineMaterial = fs.UnlitMaterial()
     ..baseColorFactor = toEngineColor(AppColors.seriesGpsTrack)
     ..doubleSided = true
     // Depth-tested lines still win over the terrain surface they ride on
@@ -358,6 +372,68 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
 
   /// Cheap whole-content hash: the trail length alone cannot see point
   /// moves (replay smoothing reshapes the line without adding points).
+  final _vehicleTrails = <String, (int, double, fs.PolylineGeometry)>{};
+  final _vehicleMaterials = <int, fs.Material>{};
+  final _vehicleMarkers = <VehicleModel?, fs.MeshGeometry>{};
+
+  List<Widget> _vehicleMeshes(double cameraDistance) {
+    final width = _lineWidthBucket(cameraDistance, px: 2);
+    final ids = widget.vehicleTracks.map((track) => track.vehicleId).toSet();
+    _vehicleTrails.removeWhere((id, _) => !ids.contains(id));
+    return [
+      for (final track in widget.vehicleTracks)
+        ..._vehicleMeshesForTrack(track, width),
+    ];
+  }
+
+  Iterable<Widget> _vehicleMeshesForTrack(
+    FlightVehicleTrack track,
+    double width,
+  ) sync* {
+    final material = _vehicleMaterials.putIfAbsent(
+      track.colorArgb,
+      () => fs.UnlitMaterial()
+        ..baseColorFactor = toEngineColor(Color(track.colorArgb))
+        ..doubleSided = true
+        ..depthBias = 0.15,
+    );
+    if (track.points.length > 1) {
+      final fingerprint = _trailFingerprintOf(track.points);
+      var cached = _vehicleTrails[track.vehicleId];
+      if (cached == null || cached.$1 != fingerprint || cached.$2 != width) {
+        cached = (
+          fingerprint,
+          width,
+          fs.PolylineGeometry(
+            [for (final p in track.points) vm.Vector3(-p.x, p.y, p.z)],
+            width: width,
+            widthMode: fs.PolylineWidthMode.worldUnits,
+          ),
+        );
+        _vehicleTrails[track.vehicleId] = cached;
+      }
+      yield fs.SceneMesh(geometry: cached.$3, material: material);
+    }
+    final marker = _vehicleMarkers.putIfAbsent(track.model, () {
+      final data = track.model == VehicleModel.satellite
+          ? buildSatelliteGpuData()
+          : buildRocketGpuData();
+      return fs.MeshGeometry.fromArrays(
+        positions: data.positions,
+        normals: data.normals,
+        colors: data.colors,
+      );
+    });
+    final position = track.points.last;
+    const scale = 1.0;
+    yield fs.SceneNode(
+      transform: vm.Matrix4.translation(
+        vm.Vector3(-position.x, position.y, position.z),
+      )..scaleByDouble(scale, scale, scale, 1),
+      children: [fs.SceneMesh(geometry: marker, material: _rocketMaterial)],
+    );
+  }
+
   static int _trailFingerprintOf(List<vm64.Vector3> trail) {
     var h = trail.length;
     for (final p in trail) {
@@ -428,7 +504,9 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
       // A failed or interrupted atlas upload leaves the drape untextured;
       // retry on every build until the texture lands.
       final drape = _activeDrape;
-      if (drape != null && drape.source == null && drape.meshFuture == null) {
+      if (drape != null &&
+          drape.clippedTiers != true &&
+          drape.meshFuture == null) {
         drape.source = meshes;
         drape.meshFuture = _rebuildDrapeMesh(drape, terrain, meshes);
       }
@@ -444,7 +522,8 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
       _sharedTerrainDrapes.remove(_sharedTerrainDrapes.keys.first);
     }
     _activeDrape = drape;
-    if (!identical(drape.source, meshes)) {
+    if (!identical(drape.source, meshes) ||
+        (drape.clippedTiers != true && drape.meshFuture == null)) {
       drape.source = meshes;
       drape.meshFuture = _rebuildDrapeMesh(drape, terrain, meshes);
     }
@@ -471,6 +550,9 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
           imageWidth: terrain.mid!.image.width,
           imageHeight: terrain.mid!.image.height,
           yOffset: midTierLift,
+          opaqueRadius:
+              math.min(meshes.mid!.half, terrain.mid!.coverageHalfMeters) *
+              satFeatherStart,
         ),
       if (terrain.pad != null && meshes.pad != null)
         TerrainAtlasTier(
@@ -478,6 +560,9 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
           imageWidth: terrain.pad!.image.width,
           imageHeight: terrain.pad!.image.height,
           yOffset: padTierLift,
+          opaqueRadius:
+              math.min(meshes.pad!.half, terrain.pad!.coverageHalfMeters) *
+              satFeatherStart,
           isPad: true,
         ),
     ];
@@ -492,6 +577,7 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
         colors: data.colors,
         indices: data.indices,
       );
+      drape.clippedTiers = true;
       if (mounted) setState(() {});
     } catch (_) {
       drape.source = null;
@@ -672,6 +758,36 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
     return vm.Matrix4.fromList(chuteM.storage);
   }
 
+  FlightScene _missionExtents(FlightScene scene) {
+    if (widget.vehicleTracks.isEmpty) return scene;
+    var maxAlt = scene.maxAlt;
+    var maxHoriz = scene.maxHoriz;
+    for (final track in widget.vehicleTracks) {
+      for (final point in track.points) {
+        maxAlt = math.max(maxAlt, point.y);
+        maxHoriz = math.max(
+          maxHoriz,
+          math.sqrt(point.x * point.x + point.z * point.z),
+        );
+      }
+    }
+    return FlightScene(
+      trail: scene.trail,
+      rocketPos: scene.rocketPos,
+      rocketIsDeadReckoning: scene.rocketIsDeadReckoning,
+      maxAlt: maxAlt,
+      maxHoriz: maxHoriz,
+      gridMaxAlt: math.max(scene.gridMaxAlt, maxAlt),
+      gridMaxHoriz: math.max(scene.gridMaxHoriz, maxHoriz),
+      pitchDeg: scene.pitchDeg,
+      yawDeg: scene.yawDeg,
+      rollDeg: scene.rollDeg,
+      showNoseCone: scene.showNoseCone,
+      showParachute: scene.showParachute,
+      siteName: scene.siteName,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -679,7 +795,7 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
         final size = constraints.biggest;
         final aspect = size.width / math.max(1.0, size.height);
         final display = _displayScene(
-          widget.scene,
+          _missionExtents(widget.scene),
           widget.anchor,
           widget.terrain?.dem,
         );
@@ -715,6 +831,10 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
         final camDist = clamped.eye.distanceTo(clamped.target);
         if (!hasTerrain) _ensureGrid(scene, gridDist);
         _ensureTrailLines(scene, camDist);
+        final primaryColor = widget.primaryColorArgb;
+        _trailLineMaterial.baseColorFactor = toEngineColor(
+          primaryColor == null ? AppColors.seriesGpsTrack : Color(primaryColor),
+        );
         _ensureDropLine(scene, meshAnchor, display.surfaceY, camDist);
         final engineCamera = _engineCamera(clamped);
 
@@ -730,9 +850,9 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
         // occludes it naturally.
         final showShadow = scene.rocketPos.y - display.surfaceY > 0.1;
         final mirrored = <Widget>[
-          if (hasTerrain)
+          if (drape != null && drape.drape != null)
             fs.SceneMesh(
-              geometry: drape!.drape!,
+              geometry: drape.drape!,
               material: _drapeMaterial(drape),
             ),
           if (showShadow)
@@ -770,6 +890,7 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
             fs.SceneMesh(geometry: _grid!, material: _gridMaterial),
           if (_trailLines != null)
             fs.SceneMesh(geometry: _trailLines!, material: _trailLineMaterial),
+          ..._vehicleMeshes(camDist),
           if (_dropLine != null)
             fs.SceneMesh(geometry: _dropLine!, material: _dropLineMaterial),
         ];
@@ -791,7 +912,18 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
               child: CustomPaint(
                 painter: _MarkerOverlayPainter(
                   scene: scene,
-                  cam: clamped,
+                  view: vm64.Matrix4.fromList(
+                    (engineCamera.getViewMatrix() * _mirrorTransform).storage
+                        .toList(),
+                  ),
+                  projection: vm64.Matrix4.fromList(
+                    (engineCamera.getViewTransform(
+                              fs.Size2D(size.width, size.height),
+                            ) *
+                            _mirrorTransform)
+                        .storage
+                        .toList(),
+                  ),
                   anchor: meshAnchor,
                   under: display.under,
                   satTerrain: hasTerrain,
@@ -806,17 +938,26 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
   }
 
   fs.Material _drapeMaterial(_TerrainDrape drape) {
-    final material = fs.UnlitMaterial(colorTexture: drape.texture)
-      ..alphaMode = fs.AlphaMode.blend;
-    return material;
+    return _TerrainMaterial(colorTexture: drape.texture);
   }
+}
+
+/// Feathered terrain still participates in depth tests between surfaces.
+class _TerrainMaterial extends fs.UnlitMaterial {
+  _TerrainMaterial({super.colorTexture}) {
+    alphaMode = fs.AlphaMode.blend;
+  }
+
+  @override
+  bool get translucentDepthWrite => true;
 }
 
 /// World-space annotations and screen-space compass/badge, drawn over the GPU
 /// frame through the same camera the engine used.
 class _MarkerOverlayPainter extends CustomPainter {
   final FlightScene scene;
-  final FlightCamera cam;
+  final vm64.Matrix4 view;
+  final vm64.Matrix4 projection;
   final vm64.Vector3 anchor;
   final double under;
   final bool satTerrain;
@@ -824,7 +965,8 @@ class _MarkerOverlayPainter extends CustomPainter {
 
   _MarkerOverlayPainter({
     required this.scene,
-    required this.cam,
+    required this.view,
+    required this.projection,
     required this.anchor,
     required this.under,
     required this.satTerrain,
@@ -836,12 +978,12 @@ class _MarkerOverlayPainter extends CustomPainter {
     // World-space lines project past the frustum edges near the lens; keep
     // every mark inside the view bounds.
     canvas.clipRect(Offset.zero & size);
-    paintLaunchSite(canvas, scene, cam.vp, size);
-    paintDeadReckoning(canvas, scene, cam.vp, size, anchorOverride: anchor);
+    if (!satTerrain) paintLaunchSite(canvas, scene, projection, size);
+    paintDeadReckoning(canvas, scene, projection, size, anchorOverride: anchor);
     if (under > 0.05) {
       paintUnderGroundLabel(
         canvas,
-        cam.vp,
+        projection,
         size,
         anchor,
         formatUnderMeters(under),
@@ -849,8 +991,14 @@ class _MarkerOverlayPainter extends CustomPainter {
     }
     if (!satTerrain) {
       final grid = flightGroundGrid(scene);
-      paintGroundLabels(canvas, cam.vp, size, half: grid.half, step: grid.step);
-      paintCompass(canvas, size, cam.view);
+      paintGroundLabels(
+        canvas,
+        projection,
+        size,
+        half: grid.half,
+        step: grid.step,
+      );
+      paintCompass(canvas, size, view);
     }
     if (vignette) paintVignette(canvas, size);
   }
@@ -858,7 +1006,7 @@ class _MarkerOverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MarkerOverlayPainter old) =>
       !identical(old.scene, scene) ||
-      !identical(old.cam, cam) ||
+      old.projection != projection ||
       old.under != under ||
       old.satTerrain != satTerrain ||
       old.vignette != vignette;

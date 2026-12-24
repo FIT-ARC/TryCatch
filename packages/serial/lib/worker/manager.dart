@@ -42,6 +42,9 @@ class SerialWorker {
 
   // Broadcast stream controllers: allow multiple UI widgets to listen simultaneously
   final _statusController = StreamController<SerialWorkerStatus>.broadcast();
+  final _packetController = StreamController<MissionPacket>.broadcast();
+  Stream<MissionPacket> get packetStream => _packetController.stream;
+
   final _frameController = StreamController<TelemetryFrame>.broadcast();
   final _portsController = StreamController<List<String>>.broadcast();
   final _linkStatsController = StreamController<LinkStats>.broadcast();
@@ -161,6 +164,8 @@ class SerialWorker {
             _shutdown.completeError(StateError(error));
           }
         }
+      case MissionPacketEvent(:final packet):
+        if (!_packetController.isClosed) _packetController.add(packet);
       case PacketReceivedEvent(:final frame):
         if (!_frameController.isClosed) _frameController.add(frame);
 
@@ -252,6 +257,7 @@ class SerialWorker {
     _inbox.close();
     _lifecycle.close();
     _statusController.close();
+    _packetController.close();
     _frameController.close();
     _portsController.close();
     _linkStatsController.close();

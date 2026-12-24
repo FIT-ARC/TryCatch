@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/replay_controller.dart';
+import '../../state/connector_provider.dart';
+import '../screens/tile_leaf_scope.dart';
 import '../components/waiting_for_data.dart';
 import './shared/flight_3d_common.dart';
 import './shared/flight_3d_shell.dart';
@@ -34,7 +36,13 @@ class _OnboardCameraTileState extends ConsumerState<OnboardCameraTile>
   @override
   Widget build(BuildContext context) {
     final replay = ref.watch(replayRenderStateProvider);
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
+    final vehicle = selectedTileVehicle(
+      vehicles,
+      TileLeafScope.of(context)?.settings ?? const {},
+    );
     final resolved = resolveTerrainScene(
+      vehicleId: vehicle.id,
       positionMsOverride: replayDisplayMs(replay),
     );
     if (resolved == null) {

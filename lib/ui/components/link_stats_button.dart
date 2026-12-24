@@ -1,22 +1,18 @@
-import '../../foundation/time/rate_series.dart';
-
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/mission_health.dart';
+import '../../state/mission_store.dart';
+import '../../state/connector_provider.dart';
 import '../../state/channel_health_provider.dart';
+import '../../state/telemetry_provider.dart';
 import '../../core/app_config.dart';
 import '../../theme/app_colors.dart';
 import '../screens/router.dart';
 
-/// Combined link-stats button for the top bar: packet rate + unknown
-/// bytes/s in one fixed-width slot.
-///
-/// Both halves read the shared [RateSeries] (fed from worker LinkStats):
-/// packet rate decays to "N s ago" past the 2 s liveness window, unknown
-/// rate holds its last value through silence. Disconnected reads as decaying
-/// numbers, never blank OFFLINE. Tapping opens Channel health.
+/// Live telemetry freshness, reception rate and unidentified traffic.
 class LinkStatsButton extends ConsumerStatefulWidget {
   static const double width = AppConfig.topBarChipWidth;
 
@@ -26,20 +22,9 @@ class LinkStatsButton extends ConsumerStatefulWidget {
   ConsumerState<LinkStatsButton> createState() => _LinkStatsButtonState();
 }
 
-/// Pill color: worse of link liveness and congestion. Silent link reads red;
-/// otherwise the congestion verdict color. Neutral before any data.
-Color linkStateColor({
-  required double unmatchedBps,
-  required bool packetsLive,
-  required bool hasData,
-}) {
-  if (!hasData) return AppColors.mutedForeground;
-  if (!packetsLive) return AppColors.destructive;
-  return switch (verdictFor(unmatchedBps)) {
-    RateVerdict.clear => AppColors.success,
-    RateVerdict.activity => AppColors.warning,
-    RateVerdict.interference => AppColors.destructive,
-  };
+Color linkStateColor({required int recent, required int total}) {
+  if (recent == 0) return AppColors.destructive;
+  return recent == total ? AppColors.success : AppColors.warning;
 }
 
 class _LinkStatsButtonState extends ConsumerState<LinkStatsButton> {
@@ -62,27 +47,35 @@ class _LinkStatsButtonState extends ConsumerState<LinkStatsButton> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(channelHealthProvider);
-    final series = ref.read(channelHealthProvider.notifier).series;
-    final latest = series.latest;
-
-    final unmatched = latest?.unmatchedBps ?? 0.0;
-    final hasData = latest != null;
+    ref.watch(missionStoreProvider);
+    final packets = ref.read(missionStoreProvider.notifier).receptions;
+    final mission = ref.watch(activeConnectorProvider).mission;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final packetsLive = latest != null && nowMs - latest.timestampMs <= 2000;
-    final Color stateColor = linkStateColor(
-      unmatchedBps: unmatched,
-      packetsLive: packetsLive,
-      hasData: hasData,
+    ref.watch(linkStatsStreamProvider);
+    ref.watch(channelHealthProvider);
+    final unknown = ref
+        .read(channelHealthProvider.notifier)
+        .unidentifiedBytesAt(nowMs);
+    final health = MissionHealth(packets, mission, nowMs, includeTrace: false);
+    final totalProperties = mission.vehicles.fold<int>(
+      0,
+      (total, vehicle) =>
+          total + vehicle.properties.length + vehicle.customProperties.length,
     );
-    final ratePart = hasData ? series.label(nowMs: nowMs) : 'no data';
-    final channelPart = latest == null ? '··· B/s' : formatBps(unmatched);
-    const tip =
-        'Packet rate and unknown traffic on this frequency (ours vs unknown) '
-        '— live even while disconnected. Open Channel health.';
-    final textColor = hasData
-        ? Color.lerp(stateColor, AppColors.foreground, 0.2)!
-        : AppColors.mutedForeground;
+    final recent = health.updatedAt.values
+        .where((timestamp) => nowMs - timestamp <= 2000)
+        .length;
+    final stateColor = linkStateColor(recent: recent, total: totalProperties);
+    final lastData = health.lastDataAt;
+    final hasData = lastData != null;
+    final ratePart = lastData == null
+        ? 'no data'
+        : nowMs - lastData <= 2000
+        ? '${health.dataPacketsPerSecond.toStringAsFixed(1)} pkt/s'
+        : '${(nowMs - lastData) ~/ 1000} s ago';
+    final channelPart = '$unknown B';
+    const tip = 'Open channel health';
+    final textColor = Color.lerp(stateColor, AppColors.foreground, 0.2)!;
 
     return SizedBox(
       width: LinkStatsButton.width,

@@ -1,4 +1,5 @@
 import 'connector_provider.dart';
+import 'mission_store.dart';
 import '../core/flight_peaks.dart';
 
 import 'dart:async';
@@ -154,6 +155,7 @@ class TelemetryStore extends SessionStore<TelemetryState> with StoreTicker {
 
   @override
   TelemetryState build() {
+    ref.read(missionStoreProvider);
     _history = RingBuffer(_historyCapacity);
     _deadReckoningHistory = RingBuffer(_historyCapacity);
     ref.onDispose(() {
@@ -214,12 +216,23 @@ class TelemetryStore extends SessionStore<TelemetryState> with StoreTicker {
     // GPS track as-is (no synthetic estimates).
     DeadReckoningPosition? deadReckoning;
     if (!state.replaying) {
-      final packet = _lastPacket = deadReckoningSampleFromFrame(frame);
-      if (frame.gpsHasFix) _lastFixMs = frame.receivedAtMs;
-      deadReckoning = projectDeadReckoning(last: packet, elapsedS: 0);
-      if (_shouldPushDeadReckoning(frame.receivedAtMs)) {
-        _deadReckoningHistory.push(deadReckoning);
-        _lastDeadReckoningMs = frame.receivedAtMs;
+      if (frame.gpsHasFix && frame.sampled(TelemetryField.gpsPosition)) {
+        _lastFixMs = frame.receivedAtMs;
+        _lastPacket = deadReckoningSampleFromFrame(frame);
+      }
+      if (_lastPacket case final anchor?) {
+        deadReckoning = projectDeadReckoning(
+          last: anchor,
+          elapsedS: ((frame.receivedAtMs - anchor.receivedAtMs) / 1000).clamp(
+            0.0,
+            3.0,
+          ),
+        );
+        if (_shouldPushDeadReckoning(frame.receivedAtMs) &&
+            deadReckoning.atMs > _lastDeadReckoningMs) {
+          _deadReckoningHistory.push(deadReckoning);
+          _lastDeadReckoningMs = deadReckoning.atMs;
+        }
       }
       _ensureDeadReckoningTicker();
     }
@@ -306,7 +319,7 @@ class TelemetryStore extends SessionStore<TelemetryState> with StoreTicker {
     if (anchor == null) return;
     final deadReckoning = projectDeadReckoning(
       last: anchor,
-      elapsedS: (now - anchor.receivedAtMs) / 1000,
+      elapsedS: ((now - anchor.receivedAtMs) / 1000).clamp(0.0, 3.0),
     );
     if (deadReckoning.atMs - _lastDeadReckoningMs <
         deadReckoningUpdateIntervalMs) {

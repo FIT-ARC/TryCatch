@@ -24,6 +24,8 @@ class RocketGpuView extends StatefulWidget {
   final double cameraElevationDeg;
   final bool showNoseCone;
   final bool showParachute;
+  final bool satellite;
+  final bool showCompass;
 
   const RocketGpuView({
     super.key,
@@ -34,6 +36,8 @@ class RocketGpuView extends StatefulWidget {
     required this.cameraElevationDeg,
     this.showNoseCone = true,
     this.showParachute = false,
+    this.satellite = false,
+    this.showCompass = true,
   });
 
   @override
@@ -52,8 +56,8 @@ const double rocketGpuFovY = 42 * math.pi / 180;
   final top = showParachute
       ? RocketMesh.bodyTop + ParachuteMesh.apexY * 1.5
       : showNoseCone
-          ? RocketMesh.noseTip
-          : RocketMesh.bodyTop;
+      ? RocketMesh.noseTip
+      : RocketMesh.bodyTop;
   return (
     target: vm64.Vector3(0, (top + RocketMesh.finBottom) / 2 * scale, 0),
     distance: showParachute ? 4.2 : 3.2,
@@ -66,7 +70,8 @@ class _RocketGpuViewState extends State<RocketGpuView> {
     // Geometry/material constructors touch the base shader library, so mount
     // the engine subtree only once the static resources are loaded.
     return SceneGate(
-        builder: (context) => _EngineRocketGpuView(widget: widget));
+      builder: (context) => _EngineRocketGpuView(widget: widget),
+    );
   }
 }
 
@@ -89,11 +94,7 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
       // Sun near the zenith, where the gradient sky is brightest — the same
       // [flightSunDir] the flight views use, mirrored into the engine's
       // frame (see `_attitudeTransform`).
-      direction: vm.Vector3(
-        flightSunDir.x,
-        -flightSunDir.y,
-        -flightSunDir.z,
-      ),
+      direction: vm.Vector3(flightSunDir.x, -flightSunDir.y, -flightSunDir.z),
       intensity: 1.8,
     );
 
@@ -113,15 +114,16 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
   void didUpdateWidget(_EngineRocketGpuView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.widget.showNoseCone != widget.widget.showNoseCone ||
-        oldWidget.widget.showParachute != widget.widget.showParachute) {
+        oldWidget.widget.showParachute != widget.widget.showParachute ||
+        oldWidget.widget.satellite != widget.widget.satellite) {
       _rebuildGeometry();
     }
   }
 
   void _rebuildGeometry() {
-    final airframe = buildRocketGpuData(
-      showNoseCone: widget.widget.showNoseCone,
-    );
+    final airframe = widget.widget.satellite
+        ? buildSatelliteGpuData()
+        : buildRocketGpuData(showNoseCone: widget.widget.showNoseCone);
     _airframe = fs.MeshGeometry.fromArrays(
       positions: airframe.positions,
       normals: airframe.normals,
@@ -182,11 +184,13 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
   /// standard GL view of the unmirrored camera for the compass painter, so
   /// the gizmo matches the rendered frame.
   ({fs.PerspectiveCamera camera, vm64.Matrix4 compassView}) _cameraSetup() {
-    final framing = rocketFramingGpu(
-      showNoseCone: widget.widget.showNoseCone,
-      showParachute: widget.widget.showParachute,
-      scale: _modelScale,
-    );
+    final framing = widget.widget.satellite
+        ? (target: vm64.Vector3.zero(), distance: 3.2)
+        : rocketFramingGpu(
+            showNoseCone: widget.widget.showNoseCone,
+            showParachute: widget.widget.showParachute,
+            scale: _modelScale,
+          );
     final azimuth = widget.widget.cameraAzimuthDeg * math.pi / 180;
     final elevation = widget.widget.cameraElevationDeg * math.pi / 180;
     final camDir = vm64.Vector3(
@@ -194,11 +198,8 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
       math.sin(elevation),
       math.cos(elevation) * math.cos(azimuth),
     );
-    final eye = vm64.Vector3(
-          framing.target.x,
-          framing.target.y,
-          framing.target.z,
-        ) +
+    final eye =
+        vm64.Vector3(framing.target.x, framing.target.y, framing.target.z) +
         camDir.scaled(framing.distance);
     final target = vm64.Vector3(
       framing.target.x,
@@ -215,8 +216,10 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
       fovNear: 0.1,
       fovFar: 20.0,
     );
-    final compassView =
-        vm64.makeViewMatrix(eye, target, vm64.Vector3(0, 1, 0));
+    final mirror = vm.Matrix4.identity()..scaleByDouble(-1, 1, 1, 1);
+    final compassView = vm64.Matrix4.fromList(
+      (camera.getViewMatrix() * mirror).storage.toList(),
+    );
     return (camera: camera, compassView: compassView);
   }
 
@@ -246,9 +249,10 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
               ),
           ],
         ),
-        IgnorePointer(
-          child: CustomPaint(painter: _CompassPainter(setup.compassView)),
-        ),
+        if (widget.widget.showCompass)
+          IgnorePointer(
+            child: CustomPaint(painter: _CompassPainter(setup.compassView)),
+          ),
       ],
     );
   }
@@ -265,6 +269,5 @@ class _CompassPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) => paintCompass(canvas, size, view);
 
   @override
-  bool shouldRepaint(covariant _CompassPainter old) =>
-      old.view != view;
+  bool shouldRepaint(covariant _CompassPainter old) => old.view != view;
 }

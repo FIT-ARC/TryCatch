@@ -1,10 +1,17 @@
+import 'package:serial/serial.dart' show TelemetryField;
+
+import '../components/tool_button.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/replay_controller.dart';
+import '../../state/connector_provider.dart';
+import '../../state/telemetry_store.dart';
 import '../components/waiting_for_data.dart';
 import './shared/flight_3d_common.dart';
 import './shared/flight_3d_shell.dart';
+import './shared/flight_vehicle_tracks.dart';
 import './shared/gpu/flight_gpu_view.dart';
 import './shared/orbit_camera.dart';
 import './shared/replay_vsync.dart';
@@ -32,6 +39,8 @@ class _Flight3dSatelliteWidgetState extends ConsumerState<Flight3dSatelliteTile>
         Flight3dShellState,
         SingleTickerProviderStateMixin,
         ReplayVsync {
+  String? _chaseVehicleId;
+
   @override
   Widget build(BuildContext context) {
     final camera = ref.watch(orbitCameraProvider);
@@ -39,30 +48,74 @@ class _Flight3dSatelliteWidgetState extends ConsumerState<Flight3dSatelliteTile>
     final resolved = resolveTerrainScene(
       positionMsOverride: replayDisplayMs(replay),
     );
-    if (resolved == null) {
-      return Center(child: WaitingForData());
+    final mission = ref.watch(activeConnectorProvider).mission;
+    final anchor =
+        resolved?.anchor ??
+        flightAnchor(
+          ref.watch(telemetryStoreProvider),
+          ref.watch(effectiveLaunchSiteProvider),
+        );
+    final tracks = watchFlightVehicleTracks(ref, mission, anchor);
+    final scene = resolved?.scene ?? secondaryFlightScene(tracks);
+    if (scene == null) {
+      return const Center(child: WaitingForData());
     }
+    final positionVehicles = mission.vehicles
+        .where((v) => v.properties.contains(TelemetryField.gpsPosition))
+        .toList();
+    final selected = _chaseVehicleId ?? mission.vehicles.first.id;
+    final target = tracks
+        .where((track) => track.vehicleId == selected)
+        .firstOrNull
+        ?.points
+        .last;
     return Flight3dShell(
+      modes: positionVehicles.length > 1
+          ? FlightCameraMode.values
+                .where((m) => m != FlightCameraMode.chase)
+                .toList()
+          : FlightCameraMode.values,
       mode: mode,
       onMode: setShellMode,
       onZoomBy: zoomBy,
       onResetZoom: resetZoom,
       onOrbit: orbitBy,
+      cameraButtons: [
+        if (positionVehicles.length > 1)
+          for (final vehicle in positionVehicles)
+            ToolFab(
+              icon: switch (vehicle.node.icon) {
+                'rocket' => Icons.rocket_launch_outlined,
+                'satellite' => Icons.satellite_alt_outlined,
+                _ => Icons.center_focus_strong,
+              },
+              tooltip: 'Chase ${vehicle.node.name}',
+              active: mode == FlightCameraMode.chase && selected == vehicle.id,
+              onTap: () {
+                setState(() => _chaseVehicleId = vehicle.id);
+                setShellMode(FlightCameraMode.chase);
+              },
+            ),
+      ],
       extraOverlays: [
         if (terrainLoading) satelliteLoadingOverlay(),
         if (terrain != null) satelliteAttributionOverlay(),
       ],
       child: FlightGpuView(
-        scene: resolved.scene,
+        scene: scene,
+        primaryColorArgb: mission.vehicles.first.colorArgb,
+        vehicleTracks: tracks,
+        showAirframe: resolved != null,
         lens: OrbitLens(
           mode: mode,
           azimuthDeg: camera.azimuthDeg,
           elevationDeg: camera.elevationDeg,
           zoom: zoom,
+          chaseTarget: target,
         ),
         terrain: terrain,
         meshes: terrainMeshes,
-        anchor: resolved.anchor,
+        anchor: anchor,
       ),
     );
   }

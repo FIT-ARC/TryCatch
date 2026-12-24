@@ -11,6 +11,7 @@ import '../../core/flight_events.dart';
 import '../../core/format.dart';
 import '../../state/replay_controller.dart';
 import '../../state/telemetry_store.dart';
+import '../../state/vehicle_frames_provider.dart';
 import '../../theme/app_colors.dart';
 import '../components/connector_gate.dart';
 import '../components/flight_event_style.dart';
@@ -58,27 +59,37 @@ class _EventsTileState extends ConsumerState<EventsTile> {
     final replayActive = ref.watch(replayProvider.select((s) => s.isActive));
     final replaying = store.replaying && replayActive;
 
-    // Events derive from FSM transitions — a connector without flight
-    // states has no milestones to show.
     final connector = ref.watch(activeConnectorProvider);
-    final unsupported = connector.unsupportedPlaceholder(TelemetryField.fsm);
-    if (unsupported != null) return unsupported;
-
-    if (!replaying && store.history.isEmpty) {
-      return const Center(child: WaitingForData());
+    final vehicles = connector.mission.vehicles;
+    final sources = vehicles.where(
+      (vehicle) => vehicle.properties.contains(TelemetryField.fsm),
+    );
+    if (sources.isEmpty) {
+      return connector.unsupportedPlaceholder(TelemetryField.fsm)!;
     }
 
-    // Live scans the store ring; replay scans the whole pre-decoded flight
-    // so milestones past the live ring cap still show. Both use the active
-    // connector's event table (auto-selected to the recording's connector
-    // during playback).
-    final events = replaying
-        ? ref.watch(replayFlightEventsProvider)
-        : detectFlightEvents(
-            store.history.toList(growable: false),
-            eventDefs: connector.events,
+    final events = <FlightEvent>[];
+    if (replaying) {
+      events.addAll(ref.watch(replayFlightEventsProvider));
+    } else {
+      var hasFrames = false;
+      for (final vehicle in sources) {
+        final frames = vehicle.id == vehicles.first.id
+            ? store.history
+            : ref.watch(vehicleFramesProvider(vehicle.id));
+        hasFrames = hasFrames || frames.isNotEmpty;
+        events.addAll(
+          detectFlightEvents(
+            frames.toChronological(),
             connector: connector,
-          );
+            vehicle: vehicle,
+            vehicleName: vehicles.length > 1 ? vehicle.node.name : null,
+          ),
+        );
+      }
+      if (!hasFrames) return const Center(child: WaitingForData());
+      events.sort((a, b) => a.receivedAtMs.compareTo(b.receivedAtMs));
+    }
     if (events.isEmpty) {
       return Center(
         child: Text(
@@ -117,10 +128,12 @@ class _EventsTileState extends ConsumerState<EventsTile> {
         final time = replaying
             ? 'at ${formatMinSec(event.positionMs)}'
             : formatAgoMs(nowMs - event.receivedAtMs);
-        if (!replaying) {
-          return _EventRow(event: event, time: time, replaying: false);
-        }
-        return _EventRow(event: event, time: time, replaying: true);
+        return _EventRow(
+          event: event,
+          time: time,
+          replaying: replaying,
+          vehicleName: event.vehicleName,
+        );
       },
     );
   }
@@ -132,11 +145,13 @@ class _EventRow extends ConsumerWidget {
   final FlightEvent event;
   final String time;
   final bool replaying;
+  final String? vehicleName;
 
   const _EventRow({
     required this.event,
     required this.time,
     required this.replaying,
+    this.vehicleName,
   });
 
   @override
@@ -153,7 +168,9 @@ class _EventRow extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  event.label,
+                  vehicleName == null
+                      ? event.label
+                      : '${event.label} · $vehicleName',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.mono.copyWith(

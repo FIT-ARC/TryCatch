@@ -1,21 +1,599 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show ClipOp;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:serial/serial.dart';
+
+import '../../core/mission_health.dart';
+import '../../foundation/time/time_series.dart';
+import '../../state/connector_provider.dart';
+import '../../state/mission_store.dart';
+import '../../state/replay_controller.dart';
+import '../../theme/app_colors.dart';
+import '../components/connector_gate.dart';
+import '../components/app_card.dart';
 import '../tiles/channel_health_tile.dart';
 
-/// Channel-health screen: ours vs unknown on our frequency.
-/// Check this screen reads clear before launch. Live radio only —
-/// unaffected by replay.
-class MonitorScreen extends StatelessWidget {
+class MonitorScreen extends ConsumerStatefulWidget {
   const MonitorScreen({super.key});
 
   @override
+  ConsumerState<MonitorScreen> createState() => _MonitorScreenState();
+}
+
+class _MonitorScreenState extends ConsumerState<MonitorScreen> {
+  late final Timer _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    // NOTE: non-const so dark-mode flips repaint (AppColors is dynamic).
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    final mission = ref.watch(activeConnectorProvider).mission;
+    final replay = ref.watch(replayProvider);
+    final TimeSeries<MissionPacket> packets;
+    final int nowMs;
+    if (replay.isActive) {
+      packets = ListTimeSeries((packet) => packet.receivedAtMs, replay.packets);
+      nowMs = replay.timelineStartMs + replay.positionMs;
+    } else {
+      ref.watch(missionStoreProvider);
+      packets = ref.read(missionStoreProvider.notifier).receptions;
+      nowMs = DateTime.now().millisecondsSinceEpoch;
+    }
+    final health = MissionHealth(packets, mission, nowMs);
+
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 2,
+            child: Column(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: AppCard(
+                    title: 'Network visualization',
+                    fillChild: true,
+                    child: _Topology(
+                      mission: mission,
+                      health: health,
+                      nowMs: nowMs,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Expanded(
+                  child: AppCard(
+                    title: 'Channel health',
+                    fillChild: true,
+                    child: ChannelHealthTile(showDisconnected: true),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: AppCard(
+              title: 'Data staleness',
+              fillChild: true,
+              child: _VehicleTables(
+                mission: mission,
+                health: health,
+                nowMs: nowMs,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+double _activityStrength(int nowMs, int? lastSeenMs) =>
+    lastSeenMs == null ? 0 : (1 - (nowMs - lastSeenMs) / 2000).clamp(0.0, 1.0);
+
+class _Topology extends StatelessWidget {
+  final Mission mission;
+  final MissionHealth health;
+  final int nowMs;
+
+  const _Topology({
+    required this.mission,
+    required this.health,
+    required this.nowMs,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final nodes = {for (final node in mission.nodes) node.id: node};
+    for (final id in {
+      for (final edge in health.edges.keys) ...[edge.from, edge.to],
+    }) {
+      nodes.putIfAbsent(
+        id,
+        () => (
+          id: id,
+          name: id,
+          icon: 'antenna',
+          sources: {
+            for (final edge in health.edges.keys)
+              if (edge.to == id) edge.from,
+          },
+        ),
+      );
+    }
+    final paths = <HealthEdge>{
+      for (final node in nodes.values)
+        for (final source in node.sources) (from: source, to: node.id),
+      ...health.edges.keys,
+    };
+    final columns = <List<String>>[
+      [for (final vehicle in mission.vehicles) vehicle.id],
+    ];
+    final known = columns.first.toSet();
+    final pending = {
+      for (final id in nodes.keys)
+        if (!known.contains(id) && id != Mission.receiverId) id,
+    };
+    while (pending.isNotEmpty) {
+      final column = [
+        for (final id in pending)
+          if (nodes[id]!.sources.every(known.contains)) id,
+      ];
+      if (column.isEmpty) {
+        columns.add(pending.toList());
+        break;
+      }
+      columns.add(column);
+      pending.removeAll(column);
+      known.addAll(column);
+    }
+    columns.add([Mission.receiverId]);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final height = constraints.maxHeight;
+        final positions = <String, Offset>{};
+        for (var x = 0; x < columns.length; x++) {
+          final column = columns[x];
+          for (var y = 0; y < column.length; y++) {
+            positions[column[y]] = Offset(
+              width * (0.12 + 0.76 * x / (columns.length - 1)),
+              height * (y + 1) / (column.length + 1),
+            );
+          }
+        }
+
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _TopologyLinks(positions, paths, health.edges),
+              ),
+            ),
+            for (final entry in positions.entries)
+              Positioned(
+                left: entry.value.dx - 48,
+                top:
+                    entry.value.dy -
+                    (nodes[entry.key]!.icon == 'rocket' ? 36 : 16),
+                width: 96,
+                child: _NodeBadge(
+                  node: nodes[entry.key]!,
+                  strength: _activityStrength(
+                    nowMs,
+                    health.nodeActivity[entry.key],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _NodeBadge extends StatelessWidget {
+  final NetworkNode node;
+  final double strength;
+
+  const _NodeBadge({required this.node, required this.strength});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Color.lerp(
+      AppColors.mutedForeground,
+      AppColors.success,
+      strength,
+    )!;
+    final icon = switch (node.icon) {
+      'rocket' => Icons.rocket_launch_outlined,
+      'satellite' => Icons.satellite_alt_outlined,
+      _ => Icons.settings_input_antenna,
+    };
+    final name = node.id == Mission.receiverId ? 'Ground Station' : node.name;
+    final caption = SizedBox(
+      height: 20,
+      child: Center(
+        child: Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: AppText.microLabel,
+          textAlign: TextAlign.center,
+        ),
+      ),
+    );
+    return Tooltip(
+      message: name,
+      child: Column(
+        children: [
+          if (node.icon == 'rocket') caption,
+          TweenAnimationBuilder<Color?>(
+            tween: ColorTween(end: color),
+            duration: const Duration(milliseconds: 180),
+            builder: (context, animatedColor, _) => Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: AppColors.card,
+                shape: BoxShape.circle,
+                border: Border.all(color: animatedColor!, width: 1.5),
+              ),
+              child: Icon(icon, size: 18, color: animatedColor),
+            ),
+          ),
+          if (node.icon != 'rocket') caption,
+        ],
+      ),
+    );
+  }
+}
+
+class _TopologyLinks extends CustomPainter {
+  final Map<String, Offset> positions;
+  final Set<HealthEdge> paths;
+  final Map<HealthEdge, EdgeHealth> stats;
+
+  const _TopologyLinks(this.positions, this.paths, this.stats);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final nodeBounds = {
+      for (final entry in positions.entries)
+        entry.key: Rect.fromCenter(
+          center: entry.value + const Offset(0, 7),
+          width: 96,
+          height: 48,
+        ),
+    };
+    final occupied = [...nodeBounds.values];
+    final labels = <({Rect box, TextPainter text})>[];
+    final bounds = (Offset.zero & size).deflate(3);
+    final segments = <(Offset, Offset)>[];
+    final incoming = <String, List<HealthEdge>>{};
+    for (final edge in paths) {
+      if (positions.containsKey(edge.from)) {
+        incoming.putIfAbsent(edge.to, () => []).add(edge);
+      }
+    }
+    for (final edges in incoming.values) {
+      edges.sort(
+        (a, b) => positions[a.from]!.dy.compareTo(positions[b.from]!.dy),
+      );
+    }
+    for (final edge in paths) {
+      final from = positions[edge.from];
+      final to = positions[edge.to];
+      if (from == null || to == null || (to - from).distance < 34) continue;
+      final axis = to - from;
+      final axisDirection = axis / axis.distance;
+      final normal = Offset(-axisDirection.dy, axisDirection.dx);
+      final reciprocal = paths.contains((from: edge.to, to: edge.from));
+      final lane = reciprocal ? normal * 6 : Offset.zero;
+      final obstacles = [
+        for (final entry in nodeBounds.entries)
+          if (entry.key != edge.from && entry.key != edge.to)
+            entry.value.inflate(8),
+      ];
+      final route = _routeEdge(
+        from + lane,
+        to + lane,
+        normal,
+        obstacles,
+        bounds,
+        segments,
+      );
+      final firstLeg = route[1] - route.first;
+      final lastLeg = route.last - route[route.length - 2];
+      route[0] += firstLeg / firstLeg.distance * 17;
+      final direction = lastLeg / lastLeg.distance;
+      final approaches = incoming[edge.to]!;
+      final averageSource =
+          approaches.fold(
+            Offset.zero,
+            (sum, approach) => sum + positions[approach.from]!,
+          ) /
+          approaches.length.toDouble();
+      final separation = approaches.length == 1
+          ? 0.0
+          : (approaches.indexOf(edge) / (approaches.length - 1) - 0.5) *
+                math.pi *
+                0.85;
+      final commonDirection = averageSource - to;
+      final angle = approaches.length == 1 || commonDirection.distance < 1
+          ? (-direction).direction
+          : commonDirection.direction - separation;
+      final portDirection = Offset.fromDirection(angle);
+      final end = to + portDirection * 16;
+      if (approaches.length > 1) {
+        final approach = to + portDirection * 37;
+        final previous = route[route.length - 2];
+        final incomingDirection = (approach - previous).direction;
+        final deviation = math
+            .atan2(
+              math.sin(incomingDirection - (-portDirection).direction),
+              math.cos(incomingDirection - (-portDirection).direction),
+            )
+            .abs();
+        if (deviation > 0.22) route.insert(route.length - 1, approach);
+      }
+      final arrowDirection =
+          (end - route[route.length - 2]) /
+          (end - route[route.length - 2]).distance;
+      route[route.length - 1] = end - arrowDirection * 8;
+      final arrowNormal = Offset(-arrowDirection.dy, arrowDirection.dx);
+      final metrics = stats[edge];
+      final rate = metrics?.packetsPerSecond ?? 0;
+      final signal = metrics?.rssi;
+      final intensity = (rate / 2).clamp(0.0, 1.0);
+      final color = Color.lerp(
+        AppColors.mutedForeground.withValues(alpha: 0.44),
+        AppColors.success,
+        intensity,
+      )!;
+      final paint = Paint()
+        ..color = color
+        ..strokeWidth = 1.4;
+      canvas.save();
+      for (final obstacle in obstacles) {
+        canvas.clipRect(obstacle, clipOp: ClipOp.difference);
+      }
+      for (var i = 1; i < route.length; i++) {
+        canvas.drawLine(route[i - 1], route[i], paint);
+        segments.add((route[i - 1], route[i]));
+      }
+      final arrow = Path()
+        ..moveTo(end.dx, end.dy)
+        ..lineTo(
+          end.dx - arrowDirection.dx * 8 + arrowNormal.dx * 4,
+          end.dy - arrowDirection.dy * 8 + arrowNormal.dy * 4,
+        )
+        ..lineTo(
+          end.dx - arrowDirection.dx * 8 - arrowNormal.dx * 4,
+          end.dy - arrowDirection.dy * 8 - arrowNormal.dy * 4,
+        )
+        ..close();
+      canvas.drawPath(arrow, paint);
+      canvas.restore();
+
+      final label = TextPainter(
+        textDirection: TextDirection.ltr,
+        text: TextSpan(
+          text:
+              '${rate.toStringAsFixed(1)} pkt/s · ${signal == null ? '?' : '${signal.round()} dBm'}',
+          style: AppText.mono.copyWith(
+            fontSize: 9,
+            color: AppColors.foreground,
+          ),
+        ),
+      )..layout();
+      final candidates = [
+        for (final i in [
+          route.length ~/ 2,
+          if (route.length > 2) ...[1, route.length - 1],
+        ])
+          for (final fraction in [0.5, 0.38, 0.62, 0.26, 0.74])
+            Rect.fromCenter(
+              center: Offset.lerp(route[i - 1], route[i], fraction)!,
+              width: label.width + 8,
+              height: label.height + 4,
+            ),
+      ];
+      final placement = candidates
+          .where(
+            (candidate) =>
+                bounds.contains(candidate.topLeft) &&
+                bounds.contains(candidate.bottomRight) &&
+                !occupied.any(candidate.overlaps),
+          )
+          .firstOrNull;
+      if (placement != null) {
+        occupied.add(placement);
+        labels.add((box: placement, text: label));
+      } else {
+        label.dispose();
+      }
+    }
+    for (final label in labels) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(label.box, const Radius.circular(3)),
+        Paint()..color = AppColors.card.withValues(alpha: 1),
+      );
+      label.text.paint(
+        canvas,
+        label.box.center - Offset(label.text.width / 2, label.text.height / 2),
+      );
+      label.text.dispose();
+    }
+  }
+
+  List<Offset> _routeEdge(
+    Offset from,
+    Offset to,
+    Offset normal,
+    List<Rect> obstacles,
+    Rect bounds,
+    List<(Offset, Offset)> segments,
+  ) {
+    bool clear(Offset a, Offset b) {
+      final steps = ((b - a).distance / 3).ceil();
+      for (var i = 0; i <= steps; i++) {
+        final point = Offset.lerp(a, b, i / steps)!;
+        if (obstacles.any((obstacle) => obstacle.contains(point))) return false;
+      }
+      return true;
+    }
+
+    bool overlaps(Offset a, Offset b) {
+      final axis = b - a;
+      if (axis.distance < 1) return false;
+      final unit = axis / axis.distance;
+      double across(Offset point) =>
+          ((point.dx - a.dx) * unit.dy - (point.dy - a.dy) * unit.dx).abs();
+      double along(Offset point) =>
+          (point.dx - a.dx) * unit.dx + (point.dy - a.dy) * unit.dy;
+      return segments.any((segment) {
+        if (across(segment.$1) > 7 || across(segment.$2) > 7) return false;
+        final x = along(segment.$1);
+        final y = along(segment.$2);
+        final start = x < y ? x : y;
+        final end = x > y ? x : y;
+        return start < axis.distance - 12 && end > 12;
+      });
+    }
+
+    if (clear(from, to) && !overlaps(from, to)) return [from, to];
+    for (final distance in [36.0, 52.0, 72.0, 100.0, 140.0, 200.0]) {
+      for (final offset in [normal * -distance, normal * distance]) {
+        final first = Offset.lerp(from, to, 0.18)! + offset;
+        final second = Offset.lerp(from, to, 0.82)! + offset;
+        if (bounds.contains(first) &&
+            bounds.contains(second) &&
+            clear(from, first) &&
+            clear(first, second) &&
+            !overlaps(first, second) &&
+            clear(second, to)) {
+          return [from, first, second, to];
+        }
+      }
+    }
+    return [from, to];
+  }
+
+  @override
+  bool shouldRepaint(covariant _TopologyLinks oldDelegate) => true;
+}
+
+class _VehicleTables extends StatelessWidget {
+  final Mission mission;
+  final MissionHealth health;
+  final int nowMs;
+
+  const _VehicleTables({
+    required this.mission,
+    required this.health,
+    required this.nowMs,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = <Object, String>{
+      for (final field in TelemetryField.values)
+        field: telemetryFieldLabel(field),
+      for (final vehicle in mission.vehicles)
+        for (final property in vehicle.customProperties)
+          property.id: property.name,
+    };
+    return ListView(
       children: [
-        Expanded(child: ChannelHealthMonitor()),
+        for (final vehicle in mission.vehicles) ...[
+          Text(vehicle.node.name, style: AppText.microLabel),
+          const SizedBox(height: 4),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 180,
+              mainAxisExtent: 26,
+              crossAxisSpacing: 4,
+              mainAxisSpacing: 4,
+            ),
+            itemCount: labels.length,
+            itemBuilder: (context, index) {
+              final property = labels.entries.elementAt(index);
+              return _cell(vehicle, property.key, property.value);
+            },
+          ),
+          const SizedBox(height: 12),
+        ],
       ],
+    );
+  }
+
+  Widget _cell(Vehicle vehicle, Object property, String label) {
+    final supported = property is TelemetryField
+        ? vehicle.properties.contains(property)
+        : vehicle.customProperties.any((candidate) => candidate.id == property);
+    final id = (vehicleId: vehicle.id, property: property);
+    final timestamp = health.updatedAt[id];
+    final age = timestamp == null ? null : nowMs - timestamp;
+    final current = age != null && age <= 2000;
+    final color = !supported
+        ? AppColors.mutedForeground
+        : current
+        ? AppColors.success
+        : age == null
+        ? AppColors.warning
+        : Color.lerp(
+            AppColors.warning,
+            AppColors.destructive,
+            ((age - 2000) / 28000).clamp(0.0, 1.0),
+          )!;
+    return Tooltip(
+      message: !supported
+          ? 'Unavailable'
+          : current
+          ? 'Current'
+          : age == null
+          ? 'No data'
+          : '${age ~/ 1000} s ago',
+      child: TweenAnimationBuilder<Color?>(
+        tween: ColorTween(end: color),
+        duration: const Duration(milliseconds: 180),
+        builder: (context, animatedColor, _) => Container(
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: animatedColor!.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: animatedColor.withValues(alpha: 0.35)),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppText.microLabel.copyWith(color: animatedColor),
+          ),
+        ),
+      ),
     );
   }
 }

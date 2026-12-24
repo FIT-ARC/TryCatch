@@ -16,6 +16,20 @@ stores share preference decoding, corrupt-data fallback and save behavior.
 ThemeModeStore owns persisted theme selection; AppThemeMode is only a
 ValueNotifier adapter for dynamic palette access.
 
+MissionStore retains bounded, independent histories per vehicle property and
+the receiver's observed packet traces. Replay timestamps come from the same
+connector packet decoder operating on recorded serial data. Vehicle frame
+projections supply the maps, 3D views, state events, and derived readouts.
+
+Workspace value and chart tiles select vehicles by property support. Vehicle
+colors are defined by the connector and shared by charts and flight trails.
+Highlights, Nose cone, and Simulated Camera store a vehicle ID on the workspace
+leaf. At display time an unavailable ID resolves to the first vehicle.
+
+The channel health monitor uses packet traces for ten-second route and signal
+statistics and per-property timestamps for freshness. Raw serial counters feed
+the separate ours-versus-unknown chart.
+
 TelemetryStore retains bounded live history and independently accumulates
 session peaks and the original start time. History eviction does not reset
 those aggregates. TelemetryState exposes read-only chronological TimeSeries

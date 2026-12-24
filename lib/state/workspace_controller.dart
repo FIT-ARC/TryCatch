@@ -254,6 +254,16 @@ class WorkspaceStore extends JsonPersistedStore<WorkspaceState> {
     );
   }
 
+  Future<void> setTileSetting(String tileId, String key, String value) =>
+      _updateActive(
+        (ws) => ws.copyWith(
+          root: setLeafSettings(ws.root, tileId, {
+            ...?ws.leafOf(tileId)?.settings,
+            key: value,
+          }),
+        ),
+      );
+
   /// Swaps the content of two leaves (drag a tile onto another in edit mode).
   Future<void> swapTiles({
     required String tileId,

@@ -1,6 +1,6 @@
 import '../../foundation/time/time_series.dart';
 
-import 'package:serial/serial.dart' show TelemetryFrame;
+import 'package:serial/serial.dart' show TelemetryField, TelemetryFrame;
 
 import '../../foundation/time/decimation.dart';
 
@@ -11,6 +11,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../state/replay_controller.dart';
+import '../../state/connector_provider.dart';
+import '../../state/vehicle_frames_provider.dart';
 import '../../state/telemetry_store.dart';
 import '../../theme/app_colors.dart';
 import '../components/tool_button.dart';
@@ -43,6 +45,7 @@ class MapTile extends ConsumerStatefulWidget {
 class _MapWidgetState extends ConsumerState<MapTile> {
   final MapController _mapController = MapController();
   bool _follow = true;
+  String? _followVehicleId;
   bool _satellite = true;
   bool _mapReady = false;
   double _zoom = 15;
@@ -109,16 +112,28 @@ class _MapWidgetState extends ConsumerState<MapTile> {
     // position is already covered by `initialCenter` below; follow updates
     // run post-frame once the map reports ready and swallow the not-ready
     // race — the next telemetry tick retries.
-    ref.listen(telemetryStoreProvider.select((s) => s.latest), (_, next) {
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
+    final followVehicle = vehicles.firstWhere(
+      (vehicle) =>
+          vehicle.id == _followVehicleId &&
+          vehicle.properties.contains(TelemetryField.gpsPosition),
+      orElse: () => vehicles.firstWhere(
+        (vehicle) => vehicle.properties.contains(TelemetryField.gpsPosition),
+        orElse: () => vehicles.first,
+      ),
+    );
+    final followFrame = followVehicle.id == vehicles.first.id
+        ? telemetryStoreProvider.select((state) => state.latest)
+        : vehicleFramesProvider(followVehicle.id)
+              .select((frames) => frames.lastOrNull);
+    ref.listen(followFrame, (_, next) {
       if (!_follow || !_mapReady) return;
       if (next == null || !next.gpsHasFix) return;
       _scheduleFollow(LatLng(next.latitude, next.longitude));
     });
 
-    // First-frame centre only, read without subscribing: a replay (or live
-    // session) that already has a fix still opens on it, but later ticks
-    // don't rebuild the map skeleton.
-    final firstFix = ref.read(telemetryStoreProvider).latest;
+    // Read the initial fix without subscribing the map skeleton to telemetry.
+    final firstFix = ref.read(followFrame);
     final initialCenter = (firstFix != null && firstFix.gpsHasFix)
         ? LatLng(firstFix.latitude, firstFix.longitude)
         : (site != null
@@ -190,15 +205,38 @@ class _MapWidgetState extends ConsumerState<MapTile> {
               top: 8,
               child: Column(
                 children: [
-                  ToolFab(
-                    icon: _follow
-                        ? Icons.my_location
-                        : Icons.location_searching,
-                    tooltip: 'Follow rocket',
-                    active: _follow,
-                    onTap: () => setState(() => _follow = !_follow),
-                  ),
-                  const SizedBox(height: 6),
+                  for (final vehicle in vehicles.where(
+                    (v) => v.properties.contains(TelemetryField.gpsPosition),
+                  ))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: ToolFab(
+                        icon: switch (vehicle.node.icon) {
+                          'rocket' => Icons.rocket_launch_outlined,
+                          'satellite' => Icons.satellite_alt_outlined,
+                          _ => Icons.my_location,
+                        },
+                        tooltip: vehicles.length == 1
+                            ? 'Follow rocket'
+                            : 'Chase ${vehicle.node.name}',
+                        active: _follow && followVehicle.id == vehicle.id,
+                        onTap: () {
+                          setState(() {
+                            _follow =
+                                !_follow || followVehicle.id != vehicle.id;
+                            _followVehicleId = vehicle.id;
+                          });
+                          final frame = ref
+                              .read(vehicleFramesProvider(vehicle.id))
+                              .lastOrNull;
+                          if (_follow && frame != null && frame.gpsHasFix) {
+                            _scheduleFollow(
+                              LatLng(frame.latitude, frame.longitude),
+                            );
+                          }
+                        },
+                      ),
+                    ),
                   ToolFab(
                     icon: _satellite ? Icons.map_outlined : Icons.satellite_alt,
                     tooltip: 'Toggle satellite',
@@ -282,7 +320,17 @@ class _TrackPolylines extends ConsumerWidget {
     );
     final state = ref.read(telemetryStoreProvider);
     final replaying = state.replaying;
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
+    final primaryColor = Color(vehicles.first.colorArgb);
     final gps = gpsTrackPoints(state);
+    final tracks = [
+      for (final vehicle in vehicles.skip(1))
+        if (vehicle.properties.contains(TelemetryField.gpsPosition))
+          _vehicleTrack(
+            ref.watch(vehicleFramesProvider(vehicle.id)),
+            Color(vehicle.colorArgb),
+          ),
+    ];
     return PolylineLayer(
       polylines: [
         // Dead reckoning: one dashed segment per GPS gap, each rooted
@@ -298,11 +346,10 @@ class _TrackPolylines extends ConsumerWidget {
               ),
         // GPS track.
         if (gps.length > 1)
-          Polyline(
-            points: gps,
-            strokeWidth: 3,
-            color: AppColors.seriesGpsTrack,
-          ),
+          Polyline(points: gps, strokeWidth: 3, color: primaryColor),
+        for (final track in tracks)
+          if (track.points.length > 1)
+            Polyline(points: track.points, strokeWidth: 3, color: track.color),
       ],
     );
   }
@@ -321,16 +368,31 @@ class _LiveMarkers extends ConsumerWidget {
       ),
     );
     final state = ref.read(telemetryStoreProvider);
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
+    final secondary = [
+      for (final vehicle in vehicles.skip(1))
+        if (vehicle.properties.contains(TelemetryField.gpsPosition))
+          (
+            color: Color(vehicle.colorArgb),
+            latest: ref.watch(vehicleFramesProvider(vehicle.id)).lastOrNull,
+          ),
+    ];
     final latest = state.latest;
     final gpsPoint = (latest != null && latest.gpsHasFix)
         ? LatLng(latest.latitude, latest.longitude)
         : null;
     // Dead reckoning is a live-only gap filler — never shown during replay.
-    final deadReckoning = state.replaying ? null : state.deadReckoning;
+    final showEstimate =
+        latest != null &&
+        !state.replaying &&
+        (!latest.gpsHasFix ||
+            DateTime.now().millisecondsSinceEpoch - latest.receivedAtMs >
+                TelemetryStore.deadReckoningStaleMs);
+    final deadReckoning = showEstimate ? state.deadReckoning : null;
     final deadReckoningPoint = deadReckoning == null
         ? null
         : LatLng(deadReckoning.latitude, deadReckoning.longitude);
-    if (gpsPoint == null && deadReckoningPoint == null) {
+    if (gpsPoint == null && deadReckoningPoint == null && secondary.isEmpty) {
       return const MarkerLayer(markers: []);
     }
     return MarkerLayer(
@@ -351,27 +413,50 @@ class _LiveMarkers extends ConsumerWidget {
             ),
           ),
         if (gpsPoint != null)
-          Marker(
-            point: gpsPoint,
-            width: 16,
-            height: 16,
-            child: Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: AppColors.seriesGpsTrack,
-                border: Border.all(color: AppColors.fixedWhite, width: 2),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.fixedBlack.withValues(alpha: 0.3),
-                    blurRadius: 4,
-                  ),
-                ],
-              ),
-            ),
-          ),
+          _gpsMarker(gpsPoint, Color(vehicles.first.colorArgb)),
+        for (final track in secondary)
+          if (track.latest case final frame? when frame.gpsHasFix)
+            _gpsMarker(LatLng(frame.latitude, frame.longitude), track.color),
       ],
     );
   }
+}
+
+Marker _gpsMarker(LatLng point, Color color) => Marker(
+  point: point,
+  width: 16,
+  height: 16,
+  child: Container(
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      color: color,
+      border: Border.all(color: AppColors.fixedWhite, width: 2),
+      boxShadow: [
+        BoxShadow(
+          color: AppColors.fixedBlack.withValues(alpha: 0.3),
+          blurRadius: 4,
+        ),
+      ],
+    ),
+  ),
+);
+
+({List<LatLng> points, Color color}) _vehicleTrack(
+  TimeSeries<TelemetryFrame> frames,
+  Color color,
+) {
+  final fixes = frames
+      .where(
+        (frame) => frame.gpsHasFix && frame.sampled(TelemetryField.gpsPosition),
+      )
+      .toList(growable: false);
+  return (
+    color: color,
+    points: [
+      for (final index in strideStableIndices(fixes.length, 400))
+        LatLng(fixes[index].latitude, fixes[index].longitude),
+    ],
+  );
 }
 
 /// GPS track points for [state], stride-decimated to at most [maxPoints].
@@ -382,7 +467,9 @@ class _LiveMarkers extends ConsumerWidget {
 /// per-frame projection cost. Two cheap O(n) passes, no per-frame churn for
 /// skipped points (no [LatLng] allocation for them).
 List<LatLng> gpsTrackPoints(TelemetryState state, {int maxPoints = 1500}) {
-  final fixes = state.history.where((f) => f.gpsHasFix).toList(growable: false);
+  final fixes = state.history
+      .where((f) => f.gpsHasFix && f.sampled(TelemetryField.gpsPosition))
+      .toList(growable: false);
   return [
     for (final frame in decimate<TelemetryFrame>(
       ListTimeSeries<TelemetryFrame>((f) => f.receivedAtMs, fixes),
@@ -454,6 +541,7 @@ class _Legend extends ConsumerWidget {
     final replaying = ref.watch(
       telemetryStoreProvider.select((s) => s.replaying),
     );
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
     return Positioned(
       left: 8,
       bottom: 8,
@@ -468,11 +556,13 @@ class _Legend extends ConsumerWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            _LegendRow(
-              color: AppColors.seriesGpsTrack,
-              label: 'GPS',
-              solid: true,
-            ),
+            for (final vehicle in vehicles)
+              if (vehicle.properties.contains(TelemetryField.gpsPosition))
+                _LegendRow(
+                  color: Color(vehicle.colorArgb),
+                  label: vehicles.length == 1 ? 'GPS' : vehicle.node.name,
+                  solid: true,
+                ),
             if (!replaying) ...[
               const SizedBox(height: 3),
               _LegendRow(

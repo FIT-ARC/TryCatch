@@ -4,10 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:serial/serial.dart';
 
-import '../../state/telemetry_store.dart';
+import '../../state/vehicle_frames_provider.dart';
+import '../screens/tile_leaf_scope.dart';
 import '../../theme/app_colors.dart';
 import '../components/centered_stat.dart';
-import '../components/connector_gate.dart';
 import '../components/waiting_for_data.dart';
 
 /// Nose-cone lock state in the centred tile language: big padlock icon +
@@ -23,14 +23,24 @@ class NoseconeTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final connector = ref.watch(activeConnectorProvider);
-    final unsupported = connector.unsupportedPlaceholder(TelemetryField.fsm);
-    if (unsupported != null) return unsupported;
-    final latest = ref.watch(telemetryStoreProvider.select((s) => s.latest));
-    if (latest == null) {
-      return Center(child: WaitingForData());
+    final vehicle = selectedTileVehicle(
+      connector.mission.vehicles,
+      TileLeafScope.of(context)?.settings ?? const {},
+    );
+    if (!vehicle.properties.contains(TelemetryField.fsm)) {
+      return Center(
+        child: NotProvidedByConnector(
+          field: 'Flight state',
+          connectorName: vehicle.node.name,
+        ),
+      );
+    }
+    final latest = ref.watch(vehicleFramesProvider(vehicle.id)).lastOrNull;
+    if (latest == null || !latest.hasValue(TelemetryField.fsm)) {
+      return const Center(child: WaitingForData());
     }
 
-    final locked = connector.stateForId(latest.fsmStateId).hasNosecone;
+    final locked = vehicle.stateForId(latest.fsmStateId)?.hasNosecone ?? false;
     final (Color color, IconData icon, String label) = locked
         ? (AppColors.success, Icons.lock, 'LOCKED')
         : (AppColors.destructive, Icons.lock_open, 'UNLOCKED');

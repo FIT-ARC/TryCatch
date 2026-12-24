@@ -79,7 +79,12 @@ class _ControlPanelWidgetState extends ConsumerState<ControlPanelTile> {
     // the tile instead of sitting in a fixed strip. Falls back to
     // scrolling at the 54px minimum (icon-over-label needs the room) when
     // the tile is too short. The catalog comes from the active connector.
-    final commands = ref.watch(activeConnectorProvider).commands;
+    final vehicles = ref.watch(activeConnectorProvider).mission.vehicles;
+    final commands = [
+      for (final vehicle in vehicles)
+        for (final command in vehicle.commands)
+          (vehicle: vehicle, command: command),
+    ];
     if (commands.isEmpty) {
       return Center(
         child: Text(
@@ -112,19 +117,27 @@ class _ControlPanelWidgetState extends ConsumerState<ControlPanelTile> {
             mainAxisSpacing: 8,
           ),
           children: [
-            for (final command in commands)
+            for (final entry in commands)
               TwoClickButton<String>(
-                id: command.id,
+                id: '${entry.vehicle.id}/${entry.command.id}',
                 controller: _confirmation,
                 enabled: connected,
-                onConfirm: () => ref
-                    .read(serialConfigProvider.notifier)
-                    .sendBytes(
-                      command.bytes,
-                      source: CommandSource.controlPanel,
-                    ),
+                onConfirm: () {
+                  final connector = ref.read(activeConnectorProvider);
+                  final bytes = connector.encodeCommand(
+                    entry.vehicle.id,
+                    entry.command.id,
+                  );
+                  return bytes != null &&
+                      ref
+                          .read(serialConfigProvider.notifier)
+                          .sendBytes(bytes, source: CommandSource.controlPanel);
+                },
                 builder: (context, state, tap) => _CommandTile(
-                  command: command,
+                  command: entry.command,
+                  vehicleName: vehicles.length > 1
+                      ? entry.vehicle.node.name
+                      : null,
                   state: state,
                   enabled: connected,
                   onTap: tap ?? () {},
@@ -142,12 +155,14 @@ class _ControlPanelWidgetState extends ConsumerState<ControlPanelTile> {
 
 class _CommandTile extends StatelessWidget {
   final ConnectorCommand command;
+  final String? vehicleName;
   final TwoClickState state;
   final bool enabled;
   final VoidCallback onTap;
 
   const _CommandTile({
     required this.command,
+    this.vehicleName,
     required this.state,
     required this.enabled,
     required this.onTap,
@@ -167,7 +182,9 @@ class _CommandTile extends StatelessWidget {
         background = AppColors.card;
         foreground = AppColors.foreground;
         border = AppColors.border;
-        label = command.label;
+        label = vehicleName == null
+            ? command.label
+            : '${command.label} · $vehicleName';
         icon = command.icon;
       case TwoClickState.confirm:
         background = accent;

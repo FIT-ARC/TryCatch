@@ -504,9 +504,8 @@ class SegfaultConnector extends TelemetryConnector {
     TelemetryField.gyro,
     TelemetryField.attitude,
     TelemetryField.battery,
-    TelemetryField.hall,
     TelemetryField.fsm,
-  });
+  }, hallSensor: true);
 }
 
 bool _bytesEqual(List<int> a, List<int> b) {

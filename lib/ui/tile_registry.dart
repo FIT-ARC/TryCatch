@@ -15,8 +15,7 @@ import './tiles/control_panel_tile.dart';
 import './tiles/flight_3d_satellite_tile.dart';
 import './tiles/flight_3d_tile.dart';
 import './tiles/fsm_tile.dart';
-import './tiles/hall_sensor_tile.dart';
-import './tiles/hall_sensor_value_tile.dart';
+import './tiles/custom_value_tile.dart';
 import './tiles/highlights_tile.dart';
 import './tiles/map_tile.dart';
 import './tiles/max_altitude_tile.dart';
@@ -92,7 +91,7 @@ abstract final class TileRegistry {
   static final List<TileDescriptor> all = [
     TileDescriptor(
       id: 'rocket_3d',
-      title: '3D Rocket',
+      title: '3D View',
       description: 'Live orientation',
       icon: Icons.rocket_launch_outlined,
       minSize: TileConstraints.minSizeOf('rocket_3d'),
@@ -132,7 +131,7 @@ abstract final class TileRegistry {
     ),
     TileDescriptor(
       id: 'onboard_camera',
-      title: 'Onboard camera',
+      title: 'Simulated Camera',
       description: "Rocket's-eye view over satellite imagery (needs internet)",
       icon: Icons.videocam_outlined,
       minSize: TileConstraints.minSizeOf('onboard_camera'),
@@ -285,22 +284,22 @@ abstract final class TileRegistry {
       builder: (context) => NoseconeTile(),
     ),
     TileDescriptor(
-      id: 'hall_sensor',
-      title: 'Hall Sensor Chart',
-      description: 'Breakaway wire sensor over time',
+      id: 'custom_value_graph',
+      title: 'Custom Value Graph',
+      description: 'History of a connector-defined property',
       icon: Icons.sensors_outlined,
-      minSize: TileConstraints.minSizeOf('hall_sensor'),
+      minSize: TileConstraints.minSizeOf('custom_value_graph'),
       category: TileCategory.sensors,
-      builder: (context) => HallSensorTile(),
+      builder: (context) => CustomValueTile(graph: true),
     ),
     TileDescriptor(
-      id: 'hall_sensor_value',
-      title: 'Hall Sensor',
-      description: 'Live breakaway wire sensor readout',
+      id: 'custom_value',
+      title: 'Custom Value',
+      description: 'Latest sample of a connector-defined property',
       icon: Icons.sensors_outlined,
-      minSize: TileConstraints.minSizeOf('hall_sensor_value'),
+      minSize: TileConstraints.minSizeOf('custom_value'),
       category: TileCategory.sensors,
-      builder: (context) => HallSensorValueTile(),
+      builder: (context) => CustomValueTile(),
     ),
     TileDescriptor(
       id: 'channel_health',
