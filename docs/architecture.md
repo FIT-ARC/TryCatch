@@ -53,6 +53,9 @@ resources. Desktop quit awaits this acknowledgment. Emergency dispose remains
 available for teardown. Worker recording failures report feedback without
 terminating telemetry processing. File names include microseconds; Recorder
 exclusively creates destinations so an existing file cannot be overwritten.
+The recorder accepts telemetry and the worker reports an active recording only
+after the provisional header flush succeeds. Failed startup closes the sink
+and removes the incomplete destination when possible.
 
 RecordingRepository is the application's decode entry. At most two background
 decodes run concurrently. Replay frame and channel-profile accumulation share

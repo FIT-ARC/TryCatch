@@ -65,38 +65,48 @@ class Recorder {
     await file.parent.create(recursive: true);
     await file.create(exclusive: true);
 
-    final sink = _sink = file.openWrite();
-    sink.done.then(
-      (_) {},
-      onError: (Object error, StackTrace stack) {
-        if (identical(_sink, sink)) onError?.call(error);
-      },
-    );
+    IOSink? openingSink;
+    try {
+      final sink = openingSink = file.openWrite();
+      Object? startupError;
+      sink.done.then(
+        (_) {},
+        onError: (Object error, StackTrace stack) {
+          startupError = error;
+          if (identical(_sink, sink)) onError?.call(error);
+        },
+      );
+      sink.add(
+        RecordingHeader(
+          payloadLength: TelemetryFraming.payloadLength,
+          hasLaunchSite: true,
+          launchLatitude: launch.latitude,
+          launchLongitude: launch.longitude,
+          launchMslM: launch.mslM,
+          launchName: launch.name,
+          connectorId: connectorId,
+        ).encode(),
+      );
+      // The sink is bound during flush and cannot accept telemetry writes.
+      await sink.flush();
+      if (startupError != null) throw startupError!;
+      _sink = sink;
+    } catch (_) {
+      try {
+        await openingSink?.close();
+      } catch (_) {}
+      try {
+        await file.delete();
+      } catch (_) {}
+      rethrow;
+    }
+
     _filePath = filePath;
     _launch = launch;
     _connectorId = connectorId;
     _bytesWritten = 0;
     _chunksWritten = 0;
     _commands.clear();
-    _sink!.add(
-      RecordingHeader(
-        payloadLength: TelemetryFraming.payloadLength,
-        hasLaunchSite: true,
-        launchLatitude: launch.latitude,
-        launchLongitude: launch.longitude,
-        launchMslM: launch.mslM,
-        launchName: launch.name,
-        connectorId: connectorId,
-      ).encode(),
-    );
-    try {
-      await sink.flush();
-    } catch (_) {
-      try {
-        await stop();
-      } catch (_) {}
-      rethrow;
-    }
   }
 
   /// Stops the active recording session, flushes all buffered bytes to disk,

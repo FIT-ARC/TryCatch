@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -75,7 +77,8 @@ void main() {
 
       // Verify file header.
       final fileHeader = RecordingHeader.decode(
-          savedBytes.sublist(0, recordingHeaderLength))!;
+        savedBytes.sublist(0, recordingHeaderLength),
+      )!;
       expect(fileHeader.hasStats, isFalse);
       expect(fileHeader.hasLaunchSite, isTrue);
       expect(fileHeader.launchRef!.name, 'Test pad');
@@ -115,6 +118,37 @@ void main() {
       expect(savedBytes.sublist(offset + 12, offset + 12 + len3), chunk3);
     });
 
+    test(
+      'startup keeps telemetry off the sink while flushing the header',
+      () async {
+        final file = File(testFilePath);
+        final sink = _StartupSink();
+        final start = IOOverrides.runZoned(
+          () => recorder.start(
+            testFilePath,
+            launch: const LaunchRef(latitude: 50, longitude: 14, mslM: 300),
+            connectorId: mockConnector.id,
+          ),
+          createFile: (_) => _StartupFile(file, sink),
+        );
+        final failure = StateError('Header flush failed');
+        final failed = expectLater(start, throwsA(same(failure)));
+        await sink.flushing.future;
+        try {
+          expect(recorder.isRecording, isFalse);
+          expect(recorder.filePath, isNull);
+          recorder.recordBytes(Uint8List.fromList([1, 2, 3]));
+          expect(sink.writes, 1);
+        } finally {
+          sink.headerFlush.completeError(failure);
+          await failed;
+        }
+        expect(sink.closed, isTrue);
+        expect(await file.exists(), isFalse);
+        expect(recorder.isRecording, isFalse);
+      },
+    );
+
     test('ignores empty byte chunks', () async {
       await recorder.start(
         testFilePath,
@@ -134,4 +168,60 @@ void main() {
       expect(await file.readAsBytes(), isEmpty);
     });
   });
+}
+
+class _StartupFile implements File {
+  _StartupFile(this.file, this.sink);
+
+  final File file;
+  final IOSink sink;
+
+  @override
+  Directory get parent => file.parent;
+
+  @override
+  Future<File> create({bool recursive = false, bool exclusive = false}) =>
+      file.create(recursive: recursive, exclusive: exclusive);
+
+  @override
+  IOSink openWrite({
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+  }) => sink;
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      file.delete(recursive: recursive);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StartupSink implements IOSink {
+  final flushing = Completer<void>();
+  final headerFlush = Completer<void>();
+  final _done = Completer<void>();
+  int writes = 0;
+  bool closed = false;
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  void add(List<int> data) => writes++;
+
+  @override
+  Future<void> flush() {
+    flushing.complete();
+    return headerFlush.future;
+  }
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    _done.complete();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

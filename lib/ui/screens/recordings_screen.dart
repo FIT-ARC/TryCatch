@@ -70,6 +70,7 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
       if (entity is! File || !entity.path.endsWith('.bin')) continue;
       try {
         final stat = await entity.stat();
+        if (stat.type != FileSystemEntityType.file || stat.size == 0) continue;
         seen.add(entity.path);
         final cached = _infoCache[entity.path];
         if (cached != null &&
@@ -222,6 +223,12 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
   @override
   Widget build(BuildContext context) {
     final replay = ref.watch(replayProvider);
+    ref.listen(
+      serialStatusProvider.select((status) => status.value?.isRecording),
+      (previous, next) {
+        if (previous == true && next == false) setState(_reload);
+      },
+    );
 
     final isLoading = _loadingPath != null || replay.isLoading;
     return Column(

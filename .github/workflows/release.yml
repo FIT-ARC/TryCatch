@@ -313,7 +313,7 @@ jobs:
     macos:
         name: macOS arm64 (DMG + zip)
         needs: [version, test]
-        runs-on: macos-14 # free M1 runner; arm64-only build (Intel runs via Rosetta)
+        runs-on: macos-15 # GitHub-hosted arm64 runner
         env:
             BUILD_NAME: ${{ needs.version.outputs.build_name }}
             BUILD_NUMBER: ${{ needs.version.outputs.build_number }}

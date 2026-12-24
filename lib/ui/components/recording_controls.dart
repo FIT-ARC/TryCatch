@@ -142,7 +142,7 @@ class _RecordingControlsState extends ConsumerState<RecordingControls> {
             ),
           ),
           icon: const Icon(Icons.radio_button_checked, size: 14),
-          label: const Text('Record'),
+          label: Text(pending ? 'Starting…' : 'Record'),
         ),
       );
     }
