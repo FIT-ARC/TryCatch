@@ -47,7 +47,7 @@ mixin ReplayVsync<T extends ConsumerStatefulWidget>
       return replay.positionMs;
     }
     return replayDisplayPositionMs(
-        replay, DateTime.now().millisecondsSinceEpoch);
+        replay, replayClockMs());
   }
 
   /// Whether the vsync ticker is currently running (tests only).

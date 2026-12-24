@@ -201,7 +201,8 @@ Future<PrecacheResult> precacheLaunchSites(
         for (var j = i; j < end; j++)
           () async {
             try {
-              if (await cache.getTile(urls[j]) == null) {
+              final hit = await cache.getTile(urls[j]);
+              if (hit == null || !isUsableTileBytes(hit.bytes)) {
                 final bytes = await fetchTileBytes(
                     client: client, Uri.parse(urls[j]));
                 // Placeholders ("Map data not yet available") must not

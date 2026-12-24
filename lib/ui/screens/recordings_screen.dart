@@ -386,6 +386,7 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
                           final isLoaded = replay.filePath == recording.path;
                           final cardLoading = _loadingPath == recording.path;
                           return RecordingCard(
+                            key: ObjectKey(recording),
                             info: recording,
                             isLoaded: isLoaded,
                             isLoading: cardLoading,

@@ -181,31 +181,40 @@ class _Topology extends StatelessWidget {
           }
         }
 
+        final links = _TopologyLinks(
+          positions,
+          paths,
+          health.edges,
+          Size(width, height),
+        );
         return Stack(
           children: [
-            Positioned.fill(
-              child: CustomPaint(
-                painter: _TopologyLinks(positions, paths, health.edges),
-              ),
-            ),
+            Positioned.fill(child: CustomPaint(painter: links)),
             for (final entry in positions.entries)
-              Positioned(
-                left: entry.value.dx - 48,
-                top:
-                    entry.value.dy -
-                    (nodes[entry.key]!.icon == 'rocket' ? 36 : 16),
-                width: 96,
-                child: _NodeBadge(
-                  node: nodes[entry.key]!,
-                  strength: _activityStrength(
-                    nowMs,
-                    health.nodeActivity[entry.key],
-                  ),
-                ),
+              _positionNode(
+                entry.value,
+                nodes[entry.key]!,
+                links,
+                _activityStrength(nowMs, health.nodeActivity[entry.key]),
               ),
           ],
         );
       },
+    );
+  }
+
+  Widget _positionNode(
+    Offset center,
+    NetworkNode node,
+    _TopologyLinks links,
+    double strength,
+  ) {
+    final above = links.captionAbove(node, center);
+    return Positioned(
+      left: center.dx - 48,
+      top: center.dy - (above ? 36 : 16),
+      width: 96,
+      child: _NodeBadge(node: node, strength: strength, captionAbove: above),
     );
   }
 }
@@ -214,7 +223,16 @@ class _NodeBadge extends StatelessWidget {
   final NetworkNode node;
   final double strength;
 
-  const _NodeBadge({required this.node, required this.strength});
+  final bool captionAbove;
+
+  const _NodeBadge({
+    required this.node,
+    required this.strength,
+    required this.captionAbove,
+  });
+
+  static String nameOf(NetworkNode node) =>
+      node.id == Mission.receiverId ? 'Ground Station' : node.name;
 
   @override
   Widget build(BuildContext context) {
@@ -228,7 +246,7 @@ class _NodeBadge extends StatelessWidget {
       'satellite' => Icons.satellite_alt_outlined,
       _ => Icons.settings_input_antenna,
     };
-    final name = node.id == Mission.receiverId ? 'Ground Station' : node.name;
+    final name = nameOf(node);
     final caption = SizedBox(
       height: 20,
       child: Center(
@@ -245,7 +263,7 @@ class _NodeBadge extends StatelessWidget {
       message: name,
       child: Column(
         children: [
-          if (node.icon == 'rocket') caption,
+          if (captionAbove) caption,
           TweenAnimationBuilder<Color?>(
             tween: ColorTween(end: color),
             duration: const Duration(milliseconds: 180),
@@ -260,7 +278,7 @@ class _NodeBadge extends StatelessWidget {
               child: Icon(icon, size: 18, color: animatedColor),
             ),
           ),
-          if (node.icon != 'rocket') caption,
+          if (!captionAbove) caption,
         ],
       ),
     );
@@ -272,20 +290,41 @@ class _TopologyLinks extends CustomPainter {
   final Set<HealthEdge> paths;
   final Map<HealthEdge, EdgeHealth> stats;
 
-  const _TopologyLinks(this.positions, this.paths, this.stats);
+  final Size size;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final nodeBounds = {
-      for (final entry in positions.entries)
-        entry.key: Rect.fromCenter(
-          center: entry.value + const Offset(0, 7),
-          width: 96,
-          height: 48,
-        ),
-    };
-    final occupied = [...nodeBounds.values];
-    final labels = <({Rect box, TextPainter text})>[];
+  _TopologyLinks(this.positions, this.paths, this.stats, this.size);
+
+  late final _nodeBounds = {
+    for (final entry in positions.entries)
+      entry.key: Rect.fromCenter(
+        center: entry.value + const Offset(0, 7),
+        width: 96,
+        height: 48,
+      ),
+  };
+
+  late final _routes = _buildRoutes();
+
+  List<
+    ({
+      HealthEdge edge,
+      List<Offset> points,
+      List<Rect> obstacles,
+      Offset arrowTip,
+      Offset arrowDirection,
+    })
+  >
+  _buildRoutes() {
+    final routes =
+        <
+          ({
+            HealthEdge edge,
+            List<Offset> points,
+            List<Rect> obstacles,
+            Offset arrowTip,
+            Offset arrowDirection,
+          })
+        >[];
     final bounds = (Offset.zero & size).deflate(3);
     final segments = <(Offset, Offset)>[];
     final incoming = <String, List<HealthEdge>>{};
@@ -309,7 +348,7 @@ class _TopologyLinks extends CustomPainter {
       final reciprocal = paths.contains((from: edge.to, to: edge.from));
       final lane = reciprocal ? normal * 6 : Offset.zero;
       final obstacles = [
-        for (final entry in nodeBounds.entries)
+        for (final entry in _nodeBounds.entries)
           if (entry.key != edge.from && entry.key != edge.to)
             entry.value.inflate(8),
       ];
@@ -359,8 +398,113 @@ class _TopologyLinks extends CustomPainter {
           (end - route[route.length - 2]) /
           (end - route[route.length - 2]).distance;
       route[route.length - 1] = end - arrowDirection * 8;
+      routes.add((
+        edge: edge,
+        points: route,
+        obstacles: obstacles,
+        arrowTip: end,
+        arrowDirection: arrowDirection,
+      ));
+      for (var i = 1; i < route.length; i++) {
+        segments.add((route[i - 1], route[i]));
+      }
+    }
+    return routes;
+  }
+
+  bool captionAbove(NetworkNode node, Offset center) {
+    final caption = TextPainter(
+      text: TextSpan(text: _NodeBadge.nameOf(node), style: AppText.microLabel),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: 96);
+    Rect box(double dy) => Rect.fromCenter(
+      center: center + Offset(0, dy),
+      width: caption.width,
+      height: caption.height,
+    );
+    final below = box(26);
+    final above = box(-26);
+    caption.dispose();
+
+    bool crosses(Rect label) {
+      for (final route in _routes) {
+        if (route.obstacles.any(
+          (rect) =>
+              rect.contains(label.topLeft) && rect.contains(label.bottomRight),
+        )) {
+          continue;
+        }
+        final points = route.points;
+        for (var i = 1; i < points.length; i++) {
+          if (_intersects(label.inflate(1), points[i - 1], points[i])) {
+            return true;
+          }
+        }
+        if (_intersects(label.inflate(4), points.last, route.arrowTip)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return crosses(below) && !crosses(above);
+  }
+
+  static bool _intersects(Rect rect, Offset a, Offset b) {
+    if (rect.contains(a) || rect.contains(b)) return true;
+    final delta = b - a;
+    bool crossesSide(
+      double side,
+      double start,
+      double span,
+      double otherStart,
+      double otherSpan,
+      double min,
+      double max,
+    ) {
+      if (span == 0) return false;
+      final t = (side - start) / span;
+      final other = otherStart + t * otherSpan;
+      return t >= 0 && t <= 1 && other >= min && other <= max;
+    }
+
+    return [rect.left, rect.right].any(
+          (x) => crossesSide(
+            x,
+            a.dx,
+            delta.dx,
+            a.dy,
+            delta.dy,
+            rect.top,
+            rect.bottom,
+          ),
+        ) ||
+        [rect.top, rect.bottom].any(
+          (y) => crossesSide(
+            y,
+            a.dy,
+            delta.dy,
+            a.dx,
+            delta.dx,
+            rect.left,
+            rect.right,
+          ),
+        );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final occupied = [..._nodeBounds.values];
+    final labels = <({Rect box, TextPainter text})>[];
+    final bounds = (Offset.zero & size).deflate(3);
+    for (final link in _routes) {
+      final route = link.points;
+      final end = link.arrowTip;
+      final arrowDirection = link.arrowDirection;
       final arrowNormal = Offset(-arrowDirection.dy, arrowDirection.dx);
-      final metrics = stats[edge];
+      final metrics = stats[link.edge];
       final rate = metrics?.packetsPerSecond ?? 0;
       final signal = metrics?.rssi;
       final intensity = (rate / 2).clamp(0.0, 1.0);
@@ -373,12 +517,11 @@ class _TopologyLinks extends CustomPainter {
         ..color = color
         ..strokeWidth = 1.4;
       canvas.save();
-      for (final obstacle in obstacles) {
+      for (final obstacle in link.obstacles) {
         canvas.clipRect(obstacle, clipOp: ClipOp.difference);
       }
       for (var i = 1; i < route.length; i++) {
         canvas.drawLine(route[i - 1], route[i], paint);
-        segments.add((route[i - 1], route[i]));
       }
       final arrow = Path()
         ..moveTo(end.dx, end.dy)

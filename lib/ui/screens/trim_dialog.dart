@@ -2,12 +2,9 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:serial/serial.dart' show connectorById;
 
-import '../../core/flight_events.dart';
 import '../../core/format.dart';
 import '../../core/path_utils.dart';
-import '../../services/flight_trim.dart' show buildAltProfile, trimRecording;
 import '../../services/recording_repository.dart';
 import '../../session/feedback.dart';
 import '../../theme/app_colors.dart';
@@ -29,6 +26,7 @@ class _TrimDialogState extends ConsumerState<TrimDialog> {
   late double _endS;
   late final TextEditingController _name;
   bool _saving = false;
+  bool _loadingPreview = false;
   String? _error;
 
   @override
@@ -39,27 +37,27 @@ class _TrimDialogState extends ConsumerState<TrimDialog> {
     _endS = totalS;
     final base = widget.info.name.replaceAll('.bin', '');
     _name = TextEditingController(text: '${base}_trim');
-    // Self-heal: if the card preview never decoded (stale/empty profile),
-    // decode on demand so the altitude graph and event markers still show.
-    if (widget.info.altProfile.length < 2 || !widget.info.previewDone) {
-      final preview = widget.info.isBundled
-          ? RecordingRepository.decodePreviewFromAsset(widget.info.path)
-          : RecordingRepository.decodePreview(widget.info.path);
-      preview.then((flight) {
-        if (!mounted || flight.isEmpty) return;
-        setState(() {
-          if (widget.info.altProfile.length < 2) {
-            widget.info.altProfile = buildAltProfile(flight.frames);
-          }
-          final previewConnector =
-              connectorById(widget.info.connectorId);
-          widget.info.events = detectFlightEvents(
-            flight.frames,
-            eventDefs: previewConnector?.events,
-            connector: previewConnector,
-          );
-        });
+    if (!widget.info.previewDone) _loadPreview();
+  }
+
+  Future<void> _loadPreview() async {
+    _loadingPreview = true;
+    try {
+      final preview = await RecordingRepository.preview(widget.info.revision);
+      if (!mounted) return;
+      setState(() {
+        widget.info.applyPreview(preview);
+        _endS = preview.durationMs / 1000;
+        if (preview.packets == 0) {
+          _error = 'Recording has no previewable telemetry.';
+        }
       });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not load the recording preview.');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingPreview = false);
     }
   }
 
@@ -93,7 +91,7 @@ class _TrimDialogState extends ConsumerState<TrimDialog> {
         });
         return;
       }
-      final kept = await trimRecording(
+      final kept = await RecordingRepository.trim(
         srcPath: widget.info.path,
         dstPath: dst,
         startMs: (_startS * 1000).round(),
@@ -102,13 +100,13 @@ class _TrimDialogState extends ConsumerState<TrimDialog> {
       if (!mounted) return;
       if (kept == 0) {
         setState(() {
-          _error = 'The selected slice holds no packets.';
+          _error = 'The selected slice holds no decodable packets.';
           _saving = false;
         });
         return;
       }
       Navigator.of(context).pop(true);
-      ref.successToast('Saved $fileName.bin ($kept packets).');
+      ref.successToast('Saved $fileName.bin ($kept chunks).');
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -176,7 +174,7 @@ class _TrimDialogState extends ConsumerState<TrimDialog> {
                 formatMinSec((_startS * 1000).round()),
                 formatMinSec((_endS * 1000).round()),
               ),
-              onChanged: _saving
+              onChanged: _saving || _loadingPreview
                   ? null
                   : (v) => setState(() {
                       _startS = v.start;
@@ -208,7 +206,14 @@ class _TrimDialogState extends ConsumerState<TrimDialog> {
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: (_saving || _endS <= _startS) ? null : _save,
+          onPressed:
+              (_saving ||
+                  _loadingPreview ||
+                  !widget.info.previewDone ||
+                  widget.info.packets == 0 ||
+                  _endS <= _startS)
+              ? null
+              : _save,
           child: _saving
               ? const SizedBox(
                   width: 14,

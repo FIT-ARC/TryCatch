@@ -172,6 +172,22 @@ class ListTimeSeries<T> extends TimeSeries<T> {
     return (played, future);
   }
 
+  /// Read-only prefix of a chronological replay list, including ties at the cutoff.
+  TimeSeries<T> prefixThrough(int clockMs) {
+    final items = _items;
+    var start = 0;
+    var end = items.length;
+    while (start < end) {
+      final middle = (start + end) >> 1;
+      if (_timestampOf(items[middle]) <= clockMs) {
+        start = middle + 1;
+      } else {
+        end = middle;
+      }
+    }
+    return TimeSeriesView(items.getRange(0, start), _timestampOf);
+  }
+
   void clear() => _items = const [];
 
   @override

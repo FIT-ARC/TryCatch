@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serial/serial.dart';
 import 'package:trycatch/services/flight_trim.dart';
+import 'package:trycatch/services/recording_repository.dart';
 
 Future<Directory> _tempDir() =>
     Directory.systemTemp.createTemp('flight_trim_test');
@@ -13,7 +14,9 @@ Future<String> _writeFake(String dir) async {
   final chunks = [
     for (var i = 0; i < 10; i++)
       RecordingChunk(
-          tsUs: (1000 + i) * 1000000, payload: Uint8List.fromList([i])),
+        tsUs: (1000 + i) * 1000000,
+        payload: Uint8List.fromList([i]),
+      ),
   ];
   final path = '$dir${Platform.pathSeparator}flight.bin';
   const header = RecordingHeader(
@@ -62,6 +65,32 @@ void main() {
         expect([for (final c in back) c.payload.first], [2, 3, 4, 5]);
         // Original timestamps preserved.
         expect(back.first.tsMs, 1002000);
+        await expectLater(
+          trimRecording(srcPath: src, dstPath: dst, startMs: 0, endMs: 1000),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect((await readRecordingChunks(dst)).first.tsMs, 1002000);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('an undecodable selection does not publish a clip', () async {
+      final dir = await _tempDir();
+      try {
+        final src = await _writeFake(dir.path);
+        final dst = '${dir.path}${Platform.pathSeparator}clip.bin';
+        expect(
+          await trimRecording(
+            srcPath: src,
+            dstPath: dst,
+            startMs: 2000,
+            endMs: 5000,
+            requirePackets: true,
+          ),
+          0,
+        );
+        expect(await dir.list().map((entry) => entry.path).toList(), [src]);
       } finally {
         await dir.delete(recursive: true);
       }
@@ -134,11 +163,12 @@ void main() {
         while (pos < stream.length) {
           final n = sizes[frag % sizes.length];
           final end = (pos + n).clamp(0, stream.length);
-          chunks.add(RecordingChunk(
-            tsUs: (2000 + frag) * 1000000,
-            payload:
-                Uint8List.fromList(stream.sublist(pos, end)),
-          ));
+          chunks.add(
+            RecordingChunk(
+              tsUs: (2000 + frag) * 1000000,
+              payload: Uint8List.fromList(stream.sublist(pos, end)),
+            ),
+          );
           pos = end;
           frag++;
         }
@@ -166,8 +196,9 @@ void main() {
         // Decoding raw chunks directly yields nothing (they are stream
         // fragments, not packets) — the preview must go via the parser.
         expect(
-          chunks.any((c) =>
-              FrameCodec.decode(c.payload, receivedAtMs: 0) != null),
+          chunks.any(
+            (c) => FrameCodec.decode(c.payload, receivedAtMs: 0) != null,
+          ),
           isFalse,
         );
 
@@ -179,7 +210,24 @@ void main() {
           flight.frames.last.receivedAtMs - flight.frames.first.receivedAtMs,
           greaterThanOrEqualTo(0),
         );
-        expect(buildAltProfile(flight.frames).length, 20);
+        final stat = await File(path).stat();
+        final revision = (
+          path: path,
+          sizeBytes: stat.size,
+          modified: stat.modified,
+          bundled: false,
+          connectorId: 'mock',
+        );
+        final pending = RecordingRepository.preview(revision);
+        expect(RecordingRepository.preview(revision), same(pending));
+        final preview = await pending;
+        expect(preview.altitude.length, 20);
+        expect(preview.altitude.first.timeMs, greaterThan(0));
+        expect(
+          preview.altitude.first.timeMs,
+          flight.frames.first.receivedAtMs - chunks.first.tsMs,
+        );
+        expect(preview.durationMs, chunks.last.tsMs - chunks.first.tsMs);
         final track = buildTrackProfile(flight.frames);
         expect(track.length, 20);
         expect(track.last.lat, greaterThan(track.first.lat));
@@ -193,10 +241,11 @@ void main() {
       try {
         final stream = <int>[];
         for (var i = 0; i < 20; i++) {
-          stream.addAll(FrameCodec.encodePacket(TelemetryFrame(
-            sequence: i,
-            baroAltitude: i * 10.0,
-          )));
+          stream.addAll(
+            FrameCodec.encodePacket(
+              TelemetryFrame(sequence: i, baroAltitude: i * 10.0),
+            ),
+          );
         }
         final chunks = [
           RecordingChunk(tsUs: 1000000, payload: Uint8List.fromList(stream)),
@@ -239,10 +288,7 @@ void main() {
           receivedAtMs: 20,
         ),
       ];
-      expect(
-        [for (final p in buildAltProfile(frames)) p.altitude],
-        [1, 2, 3],
-      );
+      expect([for (final p in buildAltProfile(frames)) p.altitude], [1, 2, 3]);
       expect(buildTrackProfile(frames).length, 2);
     });
 
@@ -252,22 +298,17 @@ void main() {
       // the time-tagged profile keeps it near its real 50% position.
       final frames = <TelemetryFrame>[];
       for (var i = 0; i < 300; i++) {
-        frames.add(TelemetryFrame(
-          receivedAtMs: i * 100,
-          baroAltitude: 0,
-        ));
+        frames.add(TelemetryFrame(receivedAtMs: i * 100, baroAltitude: 0));
       }
       for (var i = 0; i < 10; i++) {
-        frames.add(TelemetryFrame(
-          receivedAtMs: 30000 + i * 100,
-          baroAltitude: i * 50.0,
-        ));
+        frames.add(
+          TelemetryFrame(receivedAtMs: 30000 + i * 100, baroAltitude: i * 50.0),
+        );
       }
       for (var i = 0; i < 300; i++) {
-        frames.add(TelemetryFrame(
-          receivedAtMs: 31000 + i * 100,
-          baroAltitude: 0,
-        ));
+        frames.add(
+          TelemetryFrame(receivedAtMs: 31000 + i * 100, baroAltitude: 0),
+        );
       }
       final profile = buildAltProfile(frames);
       expect(profile.length, lessThanOrEqualTo(maxAltProfilePoints));

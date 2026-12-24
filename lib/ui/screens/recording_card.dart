@@ -3,12 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:serial/serial.dart' show connectorById;
-
-import '../../core/flight_events.dart';
 import '../../core/format.dart';
-import '../../services/flight_trim.dart'
-    show buildAltProfile, buildTrackProfile;
+import '../../foundation/app_log.dart';
 import '../../services/recording_repository.dart';
 import '../../session/feedback.dart';
 import '../../state/launch_site_store.dart';
@@ -54,50 +50,14 @@ class RecordingCardState extends ConsumerState<RecordingCard> {
     if (!widget.info.previewDone) _loadPreview();
   }
 
-  /// Decode pass for packet count, duration, max altitude, the altitude
-  /// profile and the 3D track.
-  ///
-  /// Chunks hold raw stream fragments (not one packet each), so they go
-  /// through the packet parser before decoding — decoding chunks directly
-  /// yields nothing and renders a flat preview. Stats already known from
-  /// the file header are kept; the decode only adds the visual profiles.
   Future<void> _loadPreview() async {
+    final info = widget.info;
     try {
-      final flight = widget.info.isBundled
-          ? await RecordingRepository.decodePreviewFromAsset(widget.info.path)
-          : await RecordingRepository.decodePreview(widget.info.path);
-      if (!mounted) return;
-      setState(() {
-        final info = widget.info;
-        if (!flight.isEmpty) {
-          final frames = flight.frames;
-          info.packets ??= frames.length;
-          info.durationMs ??=
-              frames.last.receivedAtMs - frames.first.receivedAtMs;
-          if (info.maxAltM == null) {
-            var maxAlt = double.negativeInfinity;
-            for (final frame in frames) {
-              if (frame.baroAltitude > maxAlt) maxAlt = frame.baroAltitude;
-            }
-            if (maxAlt.isFinite) info.maxAltM = maxAlt;
-          }
-          info.altProfile = buildAltProfile(frames);
-          info.track = buildTrackProfile(frames);
-          // Previews decode with the file's own connector (see
-          // decodeRecordingFrames); its event table draws the markers.
-          final previewConnector = connectorById(info.connectorId);
-          info.events = detectFlightEvents(
-            frames,
-            eventDefs: previewConnector?.events,
-            connector: previewConnector,
-          );
-        }
-        info.previewDone = true;
-      });
-    } catch (_) {
-      // Preview stays empty; the file can still (maybe) replay.
-      if (!mounted) return;
-      setState(() => widget.info.previewDone = true);
+      final preview = await RecordingRepository.preview(info.revision);
+      if (!mounted || !identical(widget.info, info)) return;
+      setState(() => info.applyPreview(preview));
+    } catch (error) {
+      AppLog.warn('Could not decode preview for ${info.path}: $error');
     }
   }
 

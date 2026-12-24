@@ -378,12 +378,4 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
         );
     return true;
   }
-
-  /// Opens the recordings folder in the desktop OS file explorer.
-  Future<void> openRecordingsFolder() =>
-      RecordingService.openRecordingsFolder();
-
-  /// Resolves the user's `Documents/TryCatch/recordings` directory cross-platform.
-  static Future<String> getRecordingsDirectory() =>
-      RecordingService.getRecordingsDirectory();
 }

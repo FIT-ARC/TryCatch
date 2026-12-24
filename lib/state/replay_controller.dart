@@ -104,11 +104,11 @@ class ReplayState {
   /// and keeps playing instead of pausing. Defaults off.
   final bool loopEnabled;
 
-  /// Wall-clock (ms since epoch) of the last [positionMs] publish while
+  /// Monotonic clock (ms) of the last [positionMs] publish while
   /// playing. Lets the 3D tiles extrapolate the display clock between the
   /// 20 Hz provider ticks at the screen refresh rate without waking charts
   /// and the store. Zero when never published.
-  final int positionWallMs;
+  final int positionClockMs;
 
   const ReplayState({
     this.filePath,
@@ -126,7 +126,7 @@ class ReplayState {
     this.connectorId = defaultConnectorId,
     this.smoothingEnabled = false,
     this.loopEnabled = false,
-    this.positionWallMs = 0,
+    this.positionClockMs = 0,
   });
 
   bool get isActive => filePath != null;
@@ -147,7 +147,7 @@ class ReplayState {
     String? connectorId,
     bool? smoothingEnabled,
     bool? loopEnabled,
-    int? positionWallMs,
+    int? positionClockMs,
   }) => ReplayState(
     filePath: filePath ?? this.filePath,
     playing: playing ?? this.playing,
@@ -164,19 +164,23 @@ class ReplayState {
     connectorId: connectorId ?? this.connectorId,
     smoothingEnabled: smoothingEnabled ?? this.smoothingEnabled,
     loopEnabled: loopEnabled ?? this.loopEnabled,
-    positionWallMs: positionWallMs ?? this.positionWallMs,
+    positionClockMs: positionClockMs ?? this.positionClockMs,
   );
 }
 
-/// Display clock for the 3D tiles: the provider clock plus wall-clock
+final _replayClock = Stopwatch()..start();
+
+int replayClockMs() => _replayClock.elapsedMilliseconds;
+
+/// Display clock for the 3D tiles: the provider clock plus monotonic-clock
 /// extrapolation while playing, so smoothed replays advance every display
 /// frame instead of stepping at the 20 Hz provider tick. Paused replays,
 /// raw replays and idle states return [replay.positionMs] untouched —
 /// callers gate the vsync ticker on `playing && smoothingEnabled`, this
 /// stays pure for unit tests. Pure.
-int replayDisplayPositionMs(ReplayState replay, int nowWallMs) {
+int replayDisplayPositionMs(ReplayState replay, int nowClockMs) {
   if (!replay.isActive || !replay.playing) return replay.positionMs;
-  final elapsed = nowWallMs - replay.positionWallMs;
+  final elapsed = nowClockMs - replay.positionClockMs;
   if (elapsed <= 0) return replay.positionMs;
   final extrapolated = replay.positionMs + (elapsed * replay.speed).round();
   final duration = replay.durationMs;
@@ -405,10 +409,10 @@ class ReplayController extends SessionStore<ReplayState> {
       connectorId: loaded.connector.id,
       smoothingEnabled: state.smoothingEnabled,
       loopEnabled: state.loopEnabled,
-      positionWallMs: DateTime.now().millisecondsSinceEpoch,
+      positionClockMs: replayClockMs(),
     );
 
-    _lastTickMs = DateTime.now().millisecondsSinceEpoch;
+    _lastTickMs = replayClockMs();
     _ticker = Timer.periodic(const Duration(milliseconds: 50), (_) => _tick());
   }
 
@@ -427,7 +431,7 @@ class ReplayController extends SessionStore<ReplayState> {
       return;
     }
 
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = replayClockMs();
     final realDt = now - _lastTickMs;
     _lastTickMs = now;
 
@@ -463,7 +467,7 @@ class ReplayController extends SessionStore<ReplayState> {
 
     final duration = state.durationMs ?? (_frames.last.receivedAtMs - t0);
     final clampedClock = duration > 0 ? clock.clamp(0, duration) : 0;
-    state = state.copyWith(positionMs: clampedClock, positionWallMs: now);
+    state = state.copyWith(positionMs: clampedClock, positionClockMs: now);
 
     if (clampedClock >= duration) pause();
   }
@@ -485,7 +489,7 @@ class ReplayController extends SessionStore<ReplayState> {
     // Idempotent: a stray live ticker is replaced, a dead one while
     // `playing` is healed — resume always converges on ticking playback.
     _ticker?.cancel();
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = replayClockMs();
     _lastTickMs = now;
     _ticker = Timer.periodic(
       const Duration(milliseconds: AppConfig.replayTickMs),
@@ -494,9 +498,9 @@ class ReplayController extends SessionStore<ReplayState> {
     if (!state.playing) {
       // Re-anchor the vsync extrapolation so the display clock restarts
       // from the current position instead of including the pause gap.
-      state = state.copyWith(playing: true, positionWallMs: now);
+      state = state.copyWith(playing: true, positionClockMs: now);
     } else {
-      state = state.copyWith(positionWallMs: now);
+      state = state.copyWith(positionClockMs: now);
     }
   }
 
@@ -556,16 +560,16 @@ class ReplayController extends SessionStore<ReplayState> {
       _store.ingestFrames(_frames.sublist(0, lo), sourceName: _fileName());
     }
     _index = lo;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = replayClockMs();
     _lastTickMs = now;
     if (!state.playing) {
       state = state.copyWith(
         positionMs: atPositionMs,
         playing: true,
-        positionWallMs: now,
+        positionClockMs: now,
       );
     } else {
-      state = state.copyWith(positionMs: atPositionMs, positionWallMs: now);
+      state = state.copyWith(positionMs: atPositionMs, positionClockMs: now);
     }
   }
 
@@ -606,7 +610,7 @@ class ReplayController extends SessionStore<ReplayState> {
     _index = index;
     state = state.copyWith(
       positionMs: positionMs,
-      positionWallMs: DateTime.now().millisecondsSinceEpoch,
+      positionClockMs: replayClockMs(),
     );
   }
 
@@ -757,7 +761,7 @@ final replayRenderStateProvider = Provider<ReplayState>((ref) {
         s.frames,
         s.timelineStartMs,
         s.positionMs,
-        s.positionWallMs,
+        s.positionClockMs,
         s.playing,
         s.speed,
         s.smoothingEnabled,

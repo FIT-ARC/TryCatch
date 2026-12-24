@@ -11,7 +11,7 @@ int _frameTime(TelemetryFrame frame) => frame.receivedAtMs;
 
 /// Full recorded frames for one vehicle, with sparse updates carried forward.
 final replayVehicleFramesProvider =
-    Provider.family<TimeSeries<TelemetryFrame>, String>((ref, vehicleId) {
+    Provider.family<ListTimeSeries<TelemetryFrame>, String>((ref, vehicleId) {
       final packets = ref.watch(
         replayProvider.select((state) => state.packets),
       );
@@ -35,7 +35,7 @@ final vehicleFramesProvider =
       );
       if (active) {
         final recorded = ref.watch(replayVehicleFramesProvider(vehicleId));
-        return ListTimeSeries(_frameTime, recorded.splitAt(clock).$1);
+        return recorded.prefixThrough(clock);
       }
       ref.watch(missionStoreProvider);
       return ref.read(missionStoreProvider.notifier).vehicleFrames(vehicleId);

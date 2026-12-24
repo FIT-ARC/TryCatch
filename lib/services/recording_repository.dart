@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show AssetManifest, rootBundle;
 import 'package:serial/serial.dart';
 
 import '../core/channel_health.dart';
+import '../core/flight_events.dart';
 import './flight_trim.dart';
 import '../foundation/async_gate.dart';
 
@@ -57,17 +58,69 @@ abstract final class RecordingRepository {
     return _assemble(data.header, connector, data.chunks, data.commands);
   }
 
-  /// Preview decode for cards/dialogs/lab (reuses `flight_trim` logic).
-  static Future<DecodedFlight> decodePreview(String path) =>
-      _decodes.run(() => Isolate.run(() => decodeRecordingFrames(path)));
+  static final _previews = <RecordingRevision, Future<RecordingPreview>>{};
 
-  /// [decodePreview] for a bundled asset (bytes in memory, never on disk).
-  static Future<DecodedFlight> decodePreviewFromAsset(String assetKey) async {
-    final bytes = await readAssetBytes(assetKey);
-    return _decodes.run(
-      () => Isolate.run(() => decodeRecordingFramesFromBytes(bytes)),
-    );
-  }
+  static Future<RecordingPreview> preview(RecordingRevision revision) =>
+      _previews.putIfAbsent(revision, () async {
+        try {
+          final bytes = revision.bundled
+              ? await readAssetBytes(revision.path)
+              : null;
+          return await _decodes.run(
+            () => Isolate.run(() async {
+              final flight = bytes == null
+                  ? await decodeRecordingFrames(revision.path)
+                  : await decodeRecordingFramesFromBytes(bytes);
+              final connector = connectorById(revision.connectorId);
+              double? maxAltitude;
+              for (final frame in flight.frames) {
+                final altitude = frame.baroAltitude;
+                if (altitude.isFinite &&
+                    (maxAltitude == null || altitude > maxAltitude)) {
+                  maxAltitude = altitude;
+                }
+              }
+              return (
+                durationMs: flight.durationMs,
+                packets: flight.frames.length,
+                maxAltitude: maxAltitude,
+                altitude: List<AltitudePoint>.unmodifiable(
+                  buildAltProfile(flight.frames, originMs: flight.originMs),
+                ),
+                track: List<TrackPoint>.unmodifiable(
+                  buildTrackProfile(flight.frames),
+                ),
+                events: List<FlightEvent>.unmodifiable(
+                  detectFlightEvents(
+                    flight.frames,
+                    connector: connector,
+                    timelineStartMs: flight.originMs,
+                  ),
+                ),
+              );
+            }),
+          );
+        } finally {
+          _previews.remove(revision);
+        }
+      });
+
+  static Future<int> trim({
+    required String srcPath,
+    required String dstPath,
+    required int startMs,
+    required int endMs,
+  }) => _decodes.run(
+    () => Isolate.run(
+      () => trimRecording(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        startMs: startMs,
+        endMs: endMs,
+        requirePackets: true,
+      ),
+    ),
+  );
 
   /// Raw bytes of a bundled recording asset.
   static Future<Uint8List> readAssetBytes(String assetKey) async {
@@ -144,3 +197,20 @@ class LoadedRecording {
     this.commands = const [],
   });
 }
+
+typedef RecordingRevision = ({
+  String path,
+  int sizeBytes,
+  DateTime modified,
+  bool bundled,
+  String connectorId,
+});
+
+typedef RecordingPreview = ({
+  int durationMs,
+  int packets,
+  double? maxAltitude,
+  List<AltitudePoint> altitude,
+  List<TrackPoint> track,
+  List<FlightEvent> events,
+});

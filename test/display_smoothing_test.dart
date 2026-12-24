@@ -485,7 +485,7 @@ void main() {
         speed: 1,
         positionMs: 1000,
         durationMs: 10000,
-        positionWallMs: 5000,
+        positionClockMs: 5000,
       );
       expect(replayDisplayPositionMs(base, 5000), 1000);
       expect(replayDisplayPositionMs(base, 5050), 1050);
@@ -495,7 +495,7 @@ void main() {
         speed: 4,
         positionMs: 1000,
         durationMs: 10000,
-        positionWallMs: 5000,
+        positionClockMs: 5000,
       );
       expect(replayDisplayPositionMs(fast, 5025), 1100);
       expect(replayDisplayPositionMs(base, 5000 + 20000), 10000);
@@ -504,7 +504,7 @@ void main() {
         playing: false,
         positionMs: 1000,
         durationMs: 10000,
-        positionWallMs: 5000,
+        positionClockMs: 5000,
       );
       expect(replayDisplayPositionMs(paused, 9000), 1000);
     });

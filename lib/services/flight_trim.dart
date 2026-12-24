@@ -38,6 +38,7 @@ Future<int> trimRecording({
   required String dstPath,
   required int startMs,
   required int endMs,
+  bool requirePackets = false,
 }) async {
   final srcHeader = await tryReadRecordingHeader(srcPath);
   final srcLaunch = srcHeader?.launchRef;
@@ -45,7 +46,8 @@ Future<int> trimRecording({
     throw StateError('Source recording has no launch site.');
   }
   final srcConnectorId = srcHeader?.connectorId ?? '';
-  if (connectorById(srcConnectorId) == null) {
+  final connector = connectorById(srcConnectorId);
+  if (connector == null) {
     throw StateError('Source recording uses an unknown connector.');
   }
   final chunks = await readRecordingChunks(srcPath);
@@ -60,29 +62,36 @@ Future<int> trimRecording({
     for (final cmd in await readRecordingCommands(srcPath))
       if (cmd.tsMs - t0 >= startMs && cmd.tsMs - t0 <= endMs) cmd,
   ];
+  final destination = File(dstPath);
+  final staging = await destination.parent.createTemp('.trim-');
+  final stagedPath = '${staging.path}${Platform.pathSeparator}clip.bin';
   try {
     await writeRecordingFile(
-      dstPath,
+      stagedPath,
       RecordingHeader(
-        payloadLength:
-            connectorById(srcConnectorId)?.framingPayloadLength ??
-            TelemetryFraming.payloadLength,
+        payloadLength: connector.framingPayloadLength,
         connectorId: srcConnectorId,
       ),
       kept,
       commands: commands,
     );
-    await finalizeRecordingFile(
-      dstPath,
+    final header = await finalizeRecordingFile(
+      stagedPath,
       launch: srcLaunch,
       connectorId: srcConnectorId,
       commands: commands,
+      throwOnError: true,
     );
-  } catch (_) {
+    if (requirePackets && header?.hasStats != true) return 0;
+    await destination.create(exclusive: true);
     try {
-      await File(dstPath).delete();
-    } catch (_) {}
-    rethrow;
+      await File(stagedPath).rename(dstPath);
+    } catch (_) {
+      await destination.delete();
+      rethrow;
+    }
+  } finally {
+    await staging.delete(recursive: true);
   }
   return kept.length;
 }
@@ -100,7 +109,10 @@ class TrackPoint {
 class DecodedFlight {
   final List<TelemetryFrame> frames;
 
-  const DecodedFlight(this.frames);
+  final int originMs;
+  final int durationMs;
+
+  const DecodedFlight(this.frames, {this.originMs = 0, this.durationMs = 0});
 
   bool get isEmpty => frames.isEmpty;
 }
@@ -116,7 +128,23 @@ Future<DecodedFlight> decodeRecordingFrames(String path) async {
   if (connector == null) {
     return const DecodedFlight([]);
   }
-  final chunks = await readRecordingChunks(path);
+  return _decodeFlight(connector, await readRecordingChunks(path));
+}
+
+/// [decodeRecordingFrames] for a bundled recording held in memory.
+Future<DecodedFlight> decodeRecordingFramesFromBytes(Uint8List bytes) async {
+  final data = decodeRecordingBytes(bytes);
+  if (data == null) return const DecodedFlight([]);
+  final connector = connectorById(data.header.connectorId);
+  if (connector == null) return const DecodedFlight([]);
+  return _decodeFlight(connector, data.chunks);
+}
+
+DecodedFlight _decodeFlight(
+  TelemetryConnector connector,
+  List<RecordingChunk> chunks,
+) {
+  if (chunks.isEmpty) return const DecodedFlight([]);
   final parser = connector.createParser();
   final frames = <TelemetryFrame>[];
   final primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
@@ -130,33 +158,11 @@ Future<DecodedFlight> decodeRecordingFrames(String path) async {
       if (frame != null) frames.add(frame);
     }
   }
-  return frames.isNotEmpty ? DecodedFlight(frames) : const DecodedFlight([]);
-}
-
-/// [decodeRecordingFrames] for a recording held in memory (bundled asset):
-/// same connector-driven reassembly, no file on disk.
-Future<DecodedFlight> decodeRecordingFramesFromBytes(Uint8List bytes) async {
-  final data = decodeRecordingBytes(bytes);
-  final connector = data == null
-      ? null
-      : connectorById(data.header.connectorId);
-  if (data == null || connector == null) {
-    return const DecodedFlight([]);
-  }
-  final parser = connector.createParser();
-  final frames = <TelemetryFrame>[];
-  final primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
-  for (final chunk in data.chunks) {
-    for (final packet in connector.decodePackets(
-      parser,
-      chunk.payload,
-      timestampMs: chunk.tsMs,
-    )) {
-      final frame = primary.project(packet);
-      if (frame != null) frames.add(frame);
-    }
-  }
-  return frames.isNotEmpty ? DecodedFlight(frames) : const DecodedFlight([]);
+  return DecodedFlight(
+    frames,
+    originMs: chunks.first.tsMs,
+    durationMs: math.max(0, chunks.last.tsMs - chunks.first.tsMs),
+  );
 }
 
 /// One decimated altitude sample: barometric altitude at [timeMs], a
@@ -183,15 +189,18 @@ const int maxAltProfilePoints = 160;
 /// bucket's minimum and maximum (spike-safe, so a narrow apogee is not
 /// skipped), and the resulting x positions follow the recording clock rather
 /// than frame order.
-List<AltitudePoint> buildAltProfile(List<TelemetryFrame> frames) {
+List<AltitudePoint> buildAltProfile(
+  List<TelemetryFrame> frames, {
+  int? originMs,
+}) {
   if (frames.isEmpty) return const [];
-  final t0 = frames.first.receivedAtMs;
+  final t0 = originMs ?? frames.first.receivedAtMs;
   List<AltitudePoint> tagged(Iterable<TelemetryFrame> source) => [
     for (final frame in source)
       AltitudePoint(frame.receivedAtMs - t0, frame.baroAltitude),
   ];
   if (frames.length <= maxAltProfilePoints) return tagged(frames);
-  final spanMs = frames.last.receivedAtMs - t0;
+  final spanMs = frames.last.receivedAtMs - frames.first.receivedAtMs;
   final bucketMs = math.max(1, spanMs ~/ (maxAltProfilePoints ~/ 2));
   final series = ListTimeSeries<TelemetryFrame>(
     (frame) => frame.receivedAtMs,

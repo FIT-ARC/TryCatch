@@ -925,23 +925,3 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
     return v.toStringAsFixed(2);
   }
 }
-
-/// Buckets [frames] by [bucketOf], keeping each bucket's per-series min/max
-/// frames (union, time-ordered) instead of a single sample, so single-packet
-/// transients survive aggressive whole-flight decimation. Frames carry
-/// identity equality, so the set union only dedupes the same packet picked
-/// as several series' extreme.
-///
-/// Top-level (and public) so unit tests can pin the spike-preserving
-/// behaviour without pumping the widget.
-List<TelemetryFrame> decimateExtremes(
-  List<TelemetryFrame> frames,
-  int Function(TelemetryFrame) bucketOf,
-  List<double Function(TelemetryFrame)> values,
-) {
-  return decimate(
-    ListTimeSeries<TelemetryFrame>((f) => f.receivedAtMs, frames),
-    bucketOf,
-    values,
-  );
-}

@@ -20,7 +20,7 @@ void main() {
           smoothingEnabled: true,
           positionMs: 1000,
           durationMs: 10000,
-          positionWallMs: DateTime.now().millisecondsSinceEpoch,
+          positionClockMs: replayClockMs(),
         ),
       );
       final key = GlobalKey<_ProbeState>();

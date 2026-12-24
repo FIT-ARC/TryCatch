@@ -7,6 +7,7 @@ import '../../core/flight_events.dart';
 import '../../core/format.dart';
 import '../../core/path_utils.dart';
 import '../../services/flight_trim.dart';
+import '../../services/recording_repository.dart';
 import '../../state/launch_site_store.dart';
 
 /// Returns true when [site] already exists in [presets] — either under the
@@ -81,6 +82,24 @@ class RecordingInfo {
   /// Whether the preview decode already ran (successfully or not) — cards
   /// skip re-decoding when the session cache hands them a known file.
   bool previewDone = false;
+
+  RecordingRevision get revision => (
+    path: path,
+    sizeBytes: sizeBytes,
+    modified: modified,
+    bundled: isBundled,
+    connectorId: connectorId,
+  );
+
+  void applyPreview(RecordingPreview preview) {
+    durationMs = preview.durationMs;
+    packets ??= preview.packets;
+    maxAltM ??= preview.maxAltitude;
+    altProfile = preview.altitude;
+    track = preview.track;
+    events = preview.events;
+    previewDone = true;
+  }
 
   RecordingInfo({
     required this.path,

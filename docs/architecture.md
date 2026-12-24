@@ -38,6 +38,13 @@ RateSeries and publishes a read-only RateSeriesView. Full recordings use
 ListTimeSeries. Charts share extrema decimation; trails, maps and previews share
 start-anchored stride sampling. Consumers select the fields they display.
 
+Recording cards and the trim dialog share in-flight previews by file revision.
+The recording repository computes preview profiles off the UI isolate and uses
+the first raw chunk as the trim timeline origin. Trim files are finalized in
+a staging directory before publication. Replay ticks and display interpolation
+share a monotonic clock. Secondary vehicle history uses a read-only prefix
+of its decoded series at the playhead.
+
 ## Connection and recording lifecycle
 
 A selected launch site is required before choosing/rescanning a port, connecting,
