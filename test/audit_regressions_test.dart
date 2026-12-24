@@ -185,6 +185,7 @@ void main() {
         'trycatch_bad_recording_',
       );
       addTearDown(() => directory.delete(recursive: true));
+      await worker.request(const ConnectCommand('MOCK'));
       final error = worker.errorStream.first;
       worker.send(
         StartRecordingCommand(

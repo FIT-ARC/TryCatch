@@ -10,29 +10,55 @@ import 'package:trycatch/ui/tiles/shared/tile_io.dart';
 void main() {
   group('tile URL builders', () {
     test('street URLs use Esri World Street Map (no subdomains)', () {
-      expect(streetTileUrl(10, 20, 15),
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/15/20/10');
-      expect(streetTileUrl(11, 20, 15),
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/15/20/11');
+      expect(
+        streetTileUrl(10, 20, 15),
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/15/20/10',
+      );
+      expect(
+        streetTileUrl(11, 20, 15),
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/15/20/11',
+      );
     });
 
     test('satellite URLs carry x/y/z in Esri order', () {
-      expect(satelliteTileUrl(123, 456, 15),
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/15/456/123');
+      expect(
+        satelliteTileUrl(123, 456, 15),
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/15/456/123',
+      );
     });
 
     test('precache count scales with sites', () {
       const site = LaunchSite(
-          name: 'pad', latitude: 50.0, longitude: 14.0, altitudeMsl: 200);
+        name: 'pad',
+        latitude: 50.0,
+        longitude: 14.0,
+        altitudeMsl: 200,
+      );
       final one = precacheTileCount([site]);
       expect(one, greaterThan(0));
       expect(precacheTileCount([site, site]), one * 2);
       expect(precacheTileCount(const []), 0);
     });
 
+    test('precache requests each shared URL once', () {
+      const site = LaunchSite(
+        name: 'Pad',
+        latitude: 50,
+        longitude: 14,
+        altitudeMsl: 300,
+      );
+      final urls = precacheUrlsForSites([site]);
+      expect(urls.length, urls.toSet().length);
+      expect(precacheUrlsForSites([site, site]), urls);
+    });
+
     test('precache warms the 3D terrain set too', () {
       const site = LaunchSite(
-          name: 'pad', latitude: 50.0, longitude: 14.0, altitudeMsl: 200);
+        name: 'pad',
+        latitude: 50.0,
+        longitude: 14.0,
+        altitudeMsl: 200,
+      );
       final urls = precacheUrlsForSites([site]);
       expect(urls.any((u) => u.contains('terrarium')), isTrue);
       expect(urls.any((u) => u.contains('World_Imagery')), isTrue);
@@ -45,14 +71,15 @@ void main() {
       expect(precacheRadiusMeters(18), 500.0);
       expect(precacheRadiusMeters(19), 500.0);
       const site = LaunchSite(
-          name: 'pad', latitude: 50.0, longitude: 14.0, altitudeMsl: 200);
+        name: 'pad',
+        latitude: 50.0,
+        longitude: 14.0,
+        altitudeMsl: 200,
+      );
       // Detail levels stay bounded: central ~1 km across, not full 1 km radius.
       expect(precacheTileRadius(site.latitude, 19), lessThanOrEqualTo(11));
       final urls = precacheUrlsForSites([site]);
-      expect(
-        urls.any((u) => u.contains('/19/')),
-        isTrue,
-      );
+      expect(urls.any((u) => u.contains('/19/')), isTrue);
     });
   });
 
@@ -145,10 +172,7 @@ void main() {
   group('placeholder tiles', () {
     test('non-image bytes are unusable', () {
       expect(isUsableTileBytes(Uint8List(0)), isFalse);
-      expect(
-          isUsableTileBytes(
-              Uint8List.fromList('oops'.codeUnits)),
-          isFalse);
+      expect(isUsableTileBytes(Uint8List.fromList('oops'.codeUnits)), isFalse);
     });
 
     test('image magic with ordinary length is usable, not placeholder', () {

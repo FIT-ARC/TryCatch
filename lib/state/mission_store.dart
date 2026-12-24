@@ -25,7 +25,6 @@ final missionStoreProvider = NotifierProvider<MissionStore, int>(
 );
 
 class MissionStore extends SessionStore<int> {
-  String? _sourcePort;
   final _vehicleFrames = <String, RingTimeSeries<TelemetryFrame>>{};
   final _vehiclePeaks = <String, FlightPeaks>{};
   final _projections = <String, PrimaryVehicleProjection>{};
@@ -57,8 +56,6 @@ class MissionStore extends SessionStore<int> {
     ref.listen(missionPacketStreamProvider, (_, next) {
       if (ref.read(replayProvider).isActive) return;
       next.whenData((packet) {
-        _sourcePort =
-            ref.read(serialStatusProvider).value?.connectedPort ?? _sourcePort;
         ingest(packet);
       });
     });
@@ -67,14 +64,6 @@ class MissionStore extends SessionStore<int> {
       final nextId = next.value ?? defaultConnectorId;
       if (previousId != nextId) clear();
     });
-    ref.listen(
-      serialStatusProvider.select((status) => status.value?.connectedPort),
-      (_, next) {
-        if (next != null && _sourcePort != null && next != _sourcePort) {
-          clear();
-        }
-      },
-    );
     return 0;
   }
 
@@ -127,7 +116,6 @@ class MissionStore extends SessionStore<int> {
 
   @override
   void clear() {
-    _sourcePort = null;
     _vehiclePeaks.clear();
     for (final frames in _vehicleFrames.values) {
       frames.clear();

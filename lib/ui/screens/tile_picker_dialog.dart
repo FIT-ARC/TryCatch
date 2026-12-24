@@ -259,6 +259,7 @@ class _TilePickCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppDimens.radiusSmall),
         child: InkWell(
           onTap: onTap,
+          mouseCursor: SystemMouseCursors.click,
           borderRadius: BorderRadius.circular(AppDimens.radiusSmall),
           child: Container(
             padding: const EdgeInsets.all(10),

@@ -157,6 +157,7 @@ abstract final class RecordingRepository {
     final profile = buildChannelProfile(
       chunks,
       connector: connector,
+      launch: header.launchRef,
       onFrames: frames.addAll,
       onPackets: packets.addAll,
     );

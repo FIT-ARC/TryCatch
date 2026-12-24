@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -7,6 +6,8 @@ import 'package:serial/serial.dart';
 
 import '../foundation/store.dart';
 import '../session/feedback.dart';
+import '../session/flight_reset.dart';
+import 'replay_controller.dart';
 import './connector_provider.dart';
 import './recording_provider.dart';
 import './launch_site_store.dart';
@@ -37,11 +38,21 @@ final telemetryStreamProvider = StreamProvider<TelemetryFrame>((ref) {
 ///
 /// Yields [SerialWorkerStatus] immediately with the latest cached value, then
 /// streams every subsequent change.
-final serialStatusProvider = StreamProvider<SerialWorkerStatus>((ref) async* {
+final serialStatusProvider = StreamProvider<SerialWorkerStatus>((ref) {
   final worker = ref.watch(serialWorkerProvider);
-  yield worker.currentStatus;
-  yield* worker.statusStream;
+  return _withSnapshot(worker.statusStream, () => worker.currentStatus);
 });
+
+Stream<T> _withSnapshot<T>(Stream<T> updates, T Function() current) =>
+    Stream.multi((controller) {
+      final subscription = updates.listen(
+        controller.add,
+        onError: controller.addError,
+        onDone: controller.close,
+      );
+      controller.onCancel = subscription.cancel;
+      controller.add(current());
+    });
 
 /// Stream of cumulative link-health snapshots from the serial worker.
 ///
@@ -57,15 +68,15 @@ final linkStatsStreamProvider = StreamProvider<LinkStats>((ref) {
 /// Dev-gated: the MOCK / MOCK-BQ / Brno / MOCK-DC simulator ports only show in debug builds.
 /// Release builds list physical ports alone (the worker still accepts a mock
 /// name via `connect()` for tests, it just isn't offered in the picker).
-final availablePortsProvider = StreamProvider<List<String>>((ref) async* {
+final availablePortsProvider = StreamProvider<List<String>>((ref) {
   List<String> visible(List<String> ports) => kDebugMode
       ? ports
       : ports.where((p) => !SerialService.isMockPortName(p)).toList();
   final worker = ref.watch(serialWorkerProvider);
-  yield visible(worker.currentPorts);
-  await for (final ports in worker.portsStream) {
-    yield visible(ports);
-  }
+  return _withSnapshot(
+    worker.portsStream,
+    () => worker.currentPorts,
+  ).map(visible);
 });
 
 /// Stream of uplink attempt reports from the serial worker (one per
@@ -143,11 +154,8 @@ class SerialConfig {
 
   /// Port of the in-flight connect attempt, or `null` when idle.
   ///
-  /// Set optimistically by [SerialConfigNotifier.connect] (the native open
-  /// can block for a moment on cranky ports) and cleared when the worker
-  /// answers — a connected status on success, any error on failure — or by
-  /// a timeout fallback. [SerialControls] renders this as a "connecting"
-  /// pill state so the click never looks dead.
+  /// Set while [SerialConfigNotifier.connect] awaits the worker's reply.
+  /// The port control renders progress for this specific request.
   final String? connectingPort;
 
   /// Whether a port rescan is awaiting its fresh list.
@@ -198,21 +206,8 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
   /// isolate must not pin the pill on "connecting" forever).
   static const connectTimeout = Duration(seconds: 10);
 
-  Timer? _connectTimer;
-
   @override
-  SerialConfig build() {
-    ref.listen(serialStatusProvider, (_, next) {
-      if (next.hasValue && state.recordingPending) {
-        state = state.copyWith(recordingPending: false);
-      }
-    });
-    ref.onDispose(() {
-      _connectTimer?.cancel();
-      _connectTimer = null;
-    });
-    return const SerialConfig();
-  }
+  SerialConfig build() => const SerialConfig();
 
   void setPort(String? port) {
     if (ref.read(currentLaunchSiteProvider) == null) return;
@@ -224,56 +219,92 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
     state = state.copyWith(selectedPort: port);
   }
 
-  /// Dispatches a [ConnectCommand] to the serial worker with the configured hardware settings.
-  ///
-  /// The active connector id rides along so the worker parses the
-  /// bytestream with the connector the UI is showing. With no port picked
-  /// this is a silent no-op: the link segment stays muted and inert until
-  /// a port is selected, so the tap can never happen from the UI.
-  /// attempt is marked optimistic ([SerialConfig.connectingPort]) — the
-  /// native open can stall for a moment on cranky hardware — and cleared
-  /// when the worker answers: [SerialControls] clears it on a connected
-  /// status, [SerialToastBridge] on any error, or the timeout below (which
-  /// toasts, so an attempt never dies silently).
-  void connect() {
-    if (ref.read(currentLaunchSiteProvider) == null) {
-      ref.infoToast('Select a launch site before connecting.');
-      return;
-    }
-    final cfg = state;
-    if (cfg.selectedPort == null) return;
-    final port = cfg.selectedPort!;
+  Future<void> connect() async {
+    if (ref.read(replayProvider).isActive) return;
+    final port = state.selectedPort;
+    if (port == null || state.connectingPort != null) return;
+    final worker = ref.read(serialWorkerProvider);
+    final status = worker.currentStatus;
+    if (status.isConnected || status.launch == null) return;
     state = state.copyWith(connectingPort: port);
-    _connectTimer?.cancel();
-    _connectTimer = Timer(connectTimeout, () {
-      if (ref.mounted && state.connectingPort == port) {
-        state = state.copyWith(connectingPort: null);
-        // The worker never answered — a dead isolate drops commands
-        // silently, so the pill unwinding is the only signal unless the
-        // timeout says so itself.
+    try {
+      await worker.request(
+        ConnectCommand(
+          port,
+          connectorId: status.connectorId,
+          requiresFlight: true,
+        ),
+      );
+    } catch (_) {
+      if (ref.mounted) {
         ref.errorToast(
-          'Connecting to $port timed out — check the cable and retry.',
+          'Could not confirm connection to $port — check the cable and retry.',
           title: 'Serial error',
         );
       }
-    });
-    final connectorId =
-        ref.read(activeConnectorIdProvider).value ?? defaultVisibleConnectorId;
-    ref
-        .read(serialWorkerProvider)
-        .send(ConnectCommand(port, connectorId: connectorId));
+    } finally {
+      if (ref.mounted) state = state.copyWith(connectingPort: null);
+    }
   }
 
-  /// Clears the in-flight connect mark (worker answered: connected status
-  /// or error toast already surfaced). Idempotent; called from
-  /// [SerialControls] and [SerialToastBridge], which own the worker
-  /// subscriptions — `ref.listen` outside [build] does not reliably
-  /// deliver stream events, so the notifier deliberately holds no
-  /// subscriptions of its own.
-  void clearConnecting() {
-    if (state.connectingPort == null) return;
-    _connectTimer?.cancel();
-    state = state.copyWith(connectingPort: null);
+  Future<bool> enableFlight({LaunchSite? launchSite, String? connector}) async {
+    final site = launchSite ?? ref.read(currentLaunchSiteProvider);
+    if (site == null || ref.read(replayProvider).isActive) return false;
+    try {
+      final connectorId =
+          connector ?? (await ref.read(activeConnectorIdProvider.future));
+      if (connectorId == null ||
+          !ref.mounted ||
+          ref.read(replayProvider).isActive) {
+        return false;
+      }
+      final status = await ref
+          .read(serialWorkerProvider)
+          .request(
+            EnableFlightCommand(
+              connectorId,
+              LaunchRef(
+                latitude: site.latitude,
+                longitude: site.longitude,
+                mslM: site.altitudeMsl,
+                name: site.name,
+              ),
+            ),
+          );
+      if (!ref.mounted ||
+          status.launch == null ||
+          status.connectorId != connectorId) {
+        return false;
+      }
+      if (connector != null) {
+        await ref.read(activeConnectorIdProvider.notifier).set(connector);
+      }
+      if (launchSite != null && ref.mounted) {
+        await ref.read(launchSiteProvider.notifier).select(launchSite);
+      }
+      return true;
+    } catch (_) {
+      if (ref.mounted) ref.errorToast('Could not enable flight — retry.');
+      return false;
+    }
+  }
+
+  Future<bool> clearFlightSetup() async {
+    final worker = ref.read(serialWorkerProvider);
+    if (state.recordingPending || state.connectingPort != null) {
+      return false;
+    }
+    try {
+      final status = await worker.request(const ClearFlightSetupCommand());
+      if (!ref.mounted || status.launch != null) return false;
+      FlightReset.clearFlightRef(ref);
+      return true;
+    } catch (_) {
+      if (ref.mounted) {
+        ref.errorToast('Could not clear the flight setup — retry.');
+      }
+      return false;
+    }
   }
 
   /// Consumes the pending rescan acknowledgment after toasting it.
@@ -282,31 +313,27 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
     state = state.copyWith(refreshPending: false);
   }
 
-  /// Selects the telemetry connector everywhere: persists the choice and
-  /// tells the worker to re-parse with it. The telemetry store watches the
-  /// connector id and clears the live flight itself (framings are
-  /// connector-specific, so stale frames must go). Ignored while recording:
-  /// a mid-recording switch would mix framings under one header stamp.
   Future<void> setConnector(String id) async {
-    if (!isKnownConnectorId(id)) return;
-    final recording =
-        ref.read(serialStatusProvider).value?.isRecording ?? false;
-    if (recording) return;
-    await ref.read(activeConnectorIdProvider.notifier).set(id);
-    final connected =
-        ref.read(serialStatusProvider).value?.isConnected ?? false;
-    if (connected) {
-      ref.read(serialWorkerProvider).send(SetConnectorCommand(id));
+    if (!isKnownConnectorId(id) || ref.read(replayProvider).isActive) return;
+    final status = ref.read(serialStatusProvider).value;
+    if (status?.launch != null ||
+        status?.isRecording == true ||
+        state.connectingPort != null ||
+        state.recordingPending) {
+      return;
     }
+    await ref.read(activeConnectorIdProvider.notifier).set(id);
   }
 
-  /// Dispatches a [DisconnectCommand] to the serial worker.
   void disconnect() {
-    _connectTimer?.cancel();
-    if (state.connectingPort != null) {
-      state = state.copyWith(connectingPort: null);
-    }
     ref.read(serialWorkerProvider).send(const DisconnectCommand());
+  }
+
+  Future<List<String>> scanPorts() async {
+    final ports = await ref.read(serialWorkerProvider).scanPorts();
+    return kDebugMode
+        ? ports
+        : ports.where((port) => !SerialService.isMockPortName(port)).toList();
   }
 
   /// Asks the worker to re-scan and push an updated port list.
@@ -322,7 +349,8 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
   /// Starts a recording session with an auto-generated timestamp file in the documents recordings folder.
   Future<void> startRecording() async {
     if (ref.read(currentLaunchSiteProvider) == null ||
-        ref.read(serialStatusProvider).value?.isConnected != true) {
+        ref.read(serialStatusProvider).value?.isConnected != true ||
+        ref.read(serialStatusProvider).value?.launch == null) {
       return;
     }
     if (state.recordingPending ||
@@ -334,10 +362,11 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
       await RecordingService.startRecording(ref);
     } catch (e) {
       if (!ref.mounted) return;
-      state = state.copyWith(recordingPending: false);
       ref.errorToast(
         'Could not start recording: $e — check the folder and retry.',
       );
+    } finally {
+      if (ref.mounted) state = state.copyWith(recordingPending: false);
     }
   }
 
@@ -357,7 +386,8 @@ class SerialConfigNotifier extends Notifier<SerialConfig> {
   }) {
     ref.read(commandLogProvider);
     final status = ref.read(serialStatusProvider).value;
-    if (status?.isConnected != true ||
+    if (ref.read(replayProvider).isActive ||
+        status?.isConnected != true ||
         ref.read(currentLaunchSiteProvider) == null) {
       ref
           .read(commandLogProvider.notifier)

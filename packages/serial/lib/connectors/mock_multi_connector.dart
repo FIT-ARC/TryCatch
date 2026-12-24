@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../worker/protocol.dart' show LaunchRef;
+
 import '../telemetry/telemetry_frame.dart';
 import 'connector.dart';
 import 'mock_connector.dart';
@@ -95,6 +97,7 @@ class MockMultiConnector extends MockConnector {
     ConnectorStreamParser parser,
     Uint8List chunk, {
     int? timestampMs,
+    LaunchRef? launch,
   }) => [
     for (final reception in (parser as MockMultiParser).feedReceptions(
       chunk,

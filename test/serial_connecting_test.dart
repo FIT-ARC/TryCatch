@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serial/serial.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trycatch/state/telemetry_provider.dart';
 import 'package:trycatch/state/launch_site_store.dart';
 import 'package:trycatch/state/toast_store.dart';
@@ -13,11 +14,6 @@ import 'package:trycatch/ui/components/serial_toast_bridge.dart';
 /// The pill's connecting state ([SerialConfig.connectingPort]) plus the
 /// rescan toast, exercised against the real worker isolate.
 ///
-/// NOTE: these tests pump real widgets ([SerialToastBridge]/[SerialControls])
-/// around a bare [ProviderContainer]. That is load-bearing, not ceremony:
-/// `ref.listen` outside a widget `build` does not reliably deliver stream
-/// events, so the connect-clear and rescan-toast subscriptions live in the
-/// widgets — a container-only test would wait forever (probed 2026-09).
 void main() {
   late SerialWorker worker;
   Timer? ping;
@@ -33,6 +29,8 @@ void main() {
       (_) => worker.send(const PingCommand()),
     );
   });
+
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   tearDownAll(() {
     ping?.cancel();
@@ -67,20 +65,15 @@ void main() {
     return container;
   }
 
-  Future<void> waitFor(
-    bool Function() done, {
-    String reason = 'condition not met in time',
-  }) async {
-    // NOTE: callers inside `testWidgets` must invoke this within
-    // `tester.runAsync` — the widget fake-async zone freezes both
-    // `DateTime` and `Future.delayed`, which would loop forever.
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while (!done()) {
-      if (DateTime.now().isAfter(deadline)) {
-        throw TestFailure(reason);
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+  Future<void> pumpUntil(WidgetTester tester, bool Function() done) async {
+    for (var attempt = 0; attempt < 400; attempt++) {
+      if (done()) return;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+      await tester.pump();
     }
+    expect(done(), isTrue, reason: 'Serial request did not settle');
   }
 
   group('connecting state', () {
@@ -101,6 +94,9 @@ void main() {
       );
       await tester.pump();
 
+      await tester.runAsync(
+        () => container.read(serialConfigProvider.notifier).enableFlight(),
+      );
       final notifier = container.read(serialConfigProvider.notifier);
       notifier.setPort('__BOGUS_PORT_XYZ__');
       notifier.connect();
@@ -111,12 +107,14 @@ void main() {
       await tester.pump();
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-      await tester.runAsync(() async {
-        await waitFor(
-          () => container.read(serialConfigProvider).connectingPort == null,
-          reason: 'connectingPort never cleared after failed connect',
-        );
-      });
+      await pumpUntil(
+        tester,
+        () =>
+            container.read(serialConfigProvider).connectingPort == null &&
+            container
+                .read(toastStoreProvider)
+                .any((toast) => toast.title == 'Serial error'),
+      );
       await tester.pump();
       final toasts = container.read(toastStoreProvider);
       expect(
@@ -137,6 +135,10 @@ void main() {
       final container = newContainer();
       await pumpHarness(tester, const SerialControls(), container);
 
+      await tester.runAsync(
+        () => container.read(serialConfigProvider.notifier).enableFlight(),
+      );
+      await tester.pump();
       container.read(serialConfigProvider.notifier).setPort('MOCK');
       await tester.pump();
       await tester.tap(find.byIcon(Icons.link));
@@ -144,26 +146,22 @@ void main() {
       expect(container.read(serialConfigProvider).connectingPort, 'MOCK');
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-      await tester.runAsync(() async {
-        await waitFor(
-          () =>
-              container.read(serialStatusProvider).value?.isConnected ?? false,
-          reason: 'MOCK never reported connected',
-        );
-      });
+      await pumpUntil(
+        tester,
+        () =>
+            (container.read(serialStatusProvider).value?.isConnected ??
+                false) &&
+            container.read(serialConfigProvider).connectingPort == null,
+      );
       expect(container.read(serialConfigProvider).connectingPort, isNull);
       await tester.pump();
       expect(find.byIcon(Icons.link_off), findsOneWidget);
 
       container.read(serialConfigProvider.notifier).disconnect();
-      await tester.runAsync(() async {
-        await waitFor(
-          () =>
-              !(container.read(serialStatusProvider).value?.isConnected ??
-                  true),
-          reason: 'MOCK never reported disconnected',
-        );
-      });
+      await pumpUntil(
+        tester,
+        () => container.read(serialStatusProvider).value?.isConnected == false,
+      );
     });
 
     testWidgets('rescan pushes one Ports refreshed toast', (tester) async {
@@ -171,14 +169,12 @@ void main() {
       await pumpHarness(tester, const SerialToastBridge(), container);
 
       container.read(serialConfigProvider.notifier).refreshPorts();
-      await tester.runAsync(() async {
-        await waitFor(
-          () => container
-              .read(toastStoreProvider)
-              .any((t) => t.title == 'Ports refreshed'),
-          reason: 'no Ports refreshed toast arrived after rescan',
-        );
-      });
+      await pumpUntil(
+        tester,
+        () => container
+            .read(toastStoreProvider)
+            .any((t) => t.title == 'Ports refreshed'),
+      );
       // Exactly one — the startup scan must stay silent.
       expect(
         container
@@ -221,45 +217,47 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('connect timeout toasts instead of dying silent', (
-      tester,
-    ) async {
-      // A worker isolate that is already gone drops commands silently (the
-      // sleep/wake wedge): the pill must still resolve, and the timeout —
-      // not just the pill unwinding — must say so.
-      late SerialWorker dead;
-      await tester.runAsync(() async {
-        dead = await SerialWorker.spawn();
+    test(
+      'an unavailable worker clears the request and surfaces an error',
+      () async {
+        final dead = await SerialWorker.spawn();
         await dead.ready;
-      });
-      dead.dispose();
-      final container = ProviderContainer(
-        overrides: [
-          serialWorkerProvider.overrideWithValue(dead),
-          currentLaunchSiteProvider.overrideWithValue(mockLaunchSite),
-        ],
-      );
-      addTearDown(container.dispose);
-      await pumpHarness(tester, const SizedBox.shrink(), container);
-
-      final notifier = container.read(serialConfigProvider.notifier);
-      notifier.setPort('COM9');
-      notifier.connect();
-      expect(container.read(serialConfigProvider).connectingPort, 'COM9');
-
-      // Fake-async: jump past the 10 s connect timeout (no runAsync — no
-      // worker answer will ever arrive).
-      await tester.pump(const Duration(seconds: 11));
-      expect(container.read(serialConfigProvider).connectingPort, isNull);
-      final toasts = container.read(toastStoreProvider);
-      expect(
-        toasts.any(
-          (t) => t.title == 'Serial error' && t.message.contains('COM9'),
-        ),
-        isTrue,
-      );
-      expect(tester.takeException(), isNull);
-    });
+        await dead.request(
+          const EnableFlightCommand(
+            'mock',
+            LaunchRef(latitude: 50, longitude: 14, mslM: 0),
+          ),
+        );
+        await dead.statusStream
+            .firstWhere((status) => status.launch != null)
+            .timeout(
+              const Duration(milliseconds: 100),
+              onTimeout: () => dead.currentStatus,
+            );
+        dead.dispose();
+        final container = ProviderContainer(
+          overrides: [
+            serialWorkerProvider.overrideWithValue(dead),
+            currentLaunchSiteProvider.overrideWithValue(mockLaunchSite),
+          ],
+        );
+        addTearDown(container.dispose);
+        final notifier = container.read(serialConfigProvider.notifier);
+        notifier.setPort('COM9');
+        await notifier.connect().timeout(const Duration(seconds: 5));
+        expect(container.read(serialConfigProvider).connectingPort, isNull);
+        expect(
+          container
+              .read(toastStoreProvider)
+              .any(
+                (toast) =>
+                    toast.title == 'Serial error' &&
+                    toast.message.contains('COM9'),
+              ),
+          isTrue,
+        );
+      },
+    );
   });
 
   group('SerialToastBridge.isDisconnectMessage', () {

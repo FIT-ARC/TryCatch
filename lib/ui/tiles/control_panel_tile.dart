@@ -217,6 +217,9 @@ class _CommandTile extends StatelessWidget {
         ),
         child: InkWell(
           onTap: enabled ? onTap : null,
+          mouseCursor: enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
           borderRadius: BorderRadius.circular(AppDimens.radiusSmall),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

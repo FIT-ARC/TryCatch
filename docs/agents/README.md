@@ -151,6 +151,10 @@
 
 * Select a launch site before any connection, recording or command action.
   Disconnect/stop remain available for recovery.
+* The worker snapshots mission and launch site when the operator enables the
+  flight. Reconnect changes only the port and preserves parser, recording,
+  and live history. The flight-setup action disconnects and clears the snapshot
+  and buffers. Replay resolves its setup independently from the file header.
 * `TelemetryState.history` and channel series are read-only live views;
   mutation stays in their SessionStore. Preserve revision changes on writes.
 * `RecordingRepository` runs at most two bulk decodes off the UI isolate.

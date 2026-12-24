@@ -16,8 +16,7 @@ enum AppScreen {
 
 /// Currently displayed screen. Simple switcher — the app has exactly four
 /// flat screens, so a full router is not warranted.
-final appRouterProvider =
-    NotifierProvider<AppRouter, AppScreen>(AppRouter.new);
+final appRouterProvider = NotifierProvider<AppRouter, AppScreen>(AppRouter.new);
 
 class AppRouter extends Notifier<AppScreen> {
   @override

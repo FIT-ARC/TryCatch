@@ -67,7 +67,10 @@ void main() {
     worker.dispose();
   });
 
-  setUp(() {
+  setUp(() async {
+    await worker.request(const StopRecordingCommand());
+    await worker.request(const DisconnectCommand());
+    await worker.request(const ClearFlightSetupCommand());
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -107,6 +110,7 @@ void main() {
   Future<void> connectMock(ProviderContainer container) async {
     final config = container.read(serialConfigProvider.notifier);
     config.setPort('MOCK');
+    await config.enableFlight();
     config.connect();
     await waitFor(
       () => container.read(serialStatusProvider).value?.isConnected ?? false,
@@ -201,6 +205,7 @@ void main() {
       try {
         await config.setConnector('mock-multi');
         config.setPort('MOCK-MUL');
+        await config.enableFlight();
         config.connect();
         await waitFor(() => worker.currentStatus.isConnected);
         worker.send(
@@ -284,6 +289,81 @@ void main() {
   );
 
   group('record → file → replay', () {
+    test(
+      'recording and live history survive reconnect on a different port',
+      () async {
+        final container = newContainer();
+        final directory = await Directory.systemTemp.createTemp(
+          'trycatch_reconnect_',
+        );
+        final path = '${directory.path}/flight.bin';
+        try {
+          final config = container.read(serialConfigProvider.notifier);
+          config.setPort('MOCK');
+          await config.connect();
+          expect(worker.currentStatus.isConnected, isFalse);
+          await connectMock(container);
+          await waitFor(
+            () => container.read(telemetryStoreProvider).packetCount > 0,
+          );
+          final before = worker.currentStatus;
+          final started = await worker.request(
+            StartRecordingCommand(
+              filePath: path,
+              launch: before.launch!,
+              connectorId: before.connectorId,
+              connectionId: before.connectionId,
+            ),
+          );
+          expect(started.recordingPath, path);
+          await worker.frameStream
+              .take(3)
+              .toList()
+              .timeout(const Duration(seconds: 5));
+
+          await disconnect(container);
+          final count = container.read(telemetryStoreProvider).packetCount;
+          expect(count, greaterThan(0));
+          expect(worker.currentStatus.recordingPath, path);
+          final rejected = await worker.request(
+            const ConnectCommand('MOCK-BQ', connectorId: 'segfault'),
+          );
+          expect(rejected.isConnected, isFalse);
+          expect(rejected.recordingPath, path);
+
+          config.setPort('MOCK-BQ');
+          await config.connect();
+          await waitFor(
+            () => container.read(telemetryStoreProvider).packetCount > count,
+          );
+          expect(worker.currentStatus.connectedPort, 'MOCK-BQ');
+          expect(worker.currentStatus.recordingPath, path);
+          expect(await config.clearFlightSetup(), isTrue);
+          await waitFor(() => worker.currentStatus.launch == null);
+          final cleared = worker.currentStatus;
+          expect(cleared.isRecording, isFalse);
+          expect(cleared.isConnected, isFalse);
+
+          final recording = await RecordingRepository.loadReplay(path);
+          expect(recording?.header.launchRef?.name, mockLaunchSite.name);
+          expect(recording?.connector.id, 'mock');
+          expect(recording?.frames.length, greaterThan(3));
+          final frames = recording!.frames;
+          expect(
+            [
+              for (var i = 1; i < frames.length; i++)
+                frames[i].receivedAtMs - frames[i - 1].receivedAtMs,
+            ].any((gap) => gap >= 250),
+            isTrue,
+          );
+        } finally {
+          await worker.request(const StopRecordingCommand());
+          await disconnect(container);
+          await directory.delete(recursive: true);
+        }
+      },
+    );
+
     test('round trip preserves frames, site, connector and commands', () async {
       final container = newContainer();
       final tempDir = await Directory.systemTemp.createTemp(
@@ -337,7 +417,7 @@ void main() {
         final header = await tryReadRecordingHeader(path);
         expect(header, isNotNull);
         expect(header!.connectorId, 'mock');
-        expect(header.launchRef?.name, 'E2E Pad');
+        expect(header.launchRef?.name, mockLaunchSite.name);
         expect(header.packetCount, greaterThan(0));
 
         final loaded = await RecordingRepository.loadReplay(path);
@@ -364,7 +444,10 @@ void main() {
             reason: 'replay never went live',
           );
           replay.pause();
-          expect(container.read(effectiveLaunchSiteProvider)?.name, 'E2E Pad');
+          expect(
+            container.read(effectiveLaunchSiteProvider)?.name,
+            mockLaunchSite.name,
+          );
 
           final frames = container.read(replayProvider).frames;
           replay.seek(container.read(replayProvider).durationMs ?? 0);
@@ -462,65 +545,74 @@ void main() {
       }
     });
 
-    test('replay restores the pre-play connector choice', () async {
-      final container = newContainer();
-      final tempDir = await Directory.systemTemp.createTemp(
-        'trycatch_flows_conn_',
-      );
-      try {
-        // Park on segfault while disconnected, then play a mock file.
-        await container
-            .read(activeConnectorIdProvider.notifier)
-            .set('segfault');
-        expect(container.read(activeConnectorIdProvider).value, 'segfault');
-
-        await connectMock(container);
-        final path = '${tempDir.path}${Platform.pathSeparator}conn_flight.bin';
-        worker.send(
-          StartRecordingCommand(
-            filePath: path,
-            launch: const LaunchRef(
-              latitude: 50.0,
-              longitude: 14.0,
-              mslM: 300,
-              name: 'Pad',
-            ),
-            connectorId: 'mock',
-          ),
+    test(
+      'replay uses its connector without changing the saved mission',
+      () async {
+        final container = newContainer();
+        final tempDir = await Directory.systemTemp.createTemp(
+          'trycatch_flows_conn_',
         );
-        await waitFor(
-          () =>
-              container.read(serialStatusProvider).value?.isRecording ?? false,
-          reason: 'worker never reported recording',
-        );
-        await Future<void>.delayed(const Duration(seconds: 1));
-        worker.send(const StopRecordingCommand());
-        await waitFor(
-          () =>
-              !(container.read(serialStatusProvider).value?.isRecording ??
-                  true),
-          reason: 'worker never stopped recording',
-        );
-        await disconnect(container);
-
-        final replay = container.read(replayProvider.notifier);
-        await replay.play(path);
         try {
-          await waitFor(
-            () => container.read(replayProvider).frames.isNotEmpty,
-            reason: 'replay never loaded',
+          await connectMock(container);
+          final path =
+              '${tempDir.path}${Platform.pathSeparator}conn_flight.bin';
+          worker.send(
+            StartRecordingCommand(
+              filePath: path,
+              launch: const LaunchRef(
+                latitude: 50.0,
+                longitude: 14.0,
+                mslM: 300,
+                name: 'Pad',
+              ),
+              connectorId: 'mock',
+            ),
           );
-          expect(container.read(activeConnectorIdProvider).value, 'mock');
+          await waitFor(
+            () =>
+                container.read(serialStatusProvider).value?.isRecording ??
+                false,
+            reason: 'worker never reported recording',
+          );
+          await Future<void>.delayed(const Duration(seconds: 1));
+          worker.send(const StopRecordingCommand());
+          await waitFor(
+            () =>
+                !(container.read(serialStatusProvider).value?.isRecording ??
+                    true),
+            reason: 'worker never stopped recording',
+          );
+          await disconnect(container);
+
+          expect(
+            await container
+                .read(serialConfigProvider.notifier)
+                .clearFlightSetup(),
+            isTrue,
+          );
+          await container
+              .read(activeConnectorIdProvider.notifier)
+              .set('segfault');
+          final replay = container.read(replayProvider.notifier);
+          await replay.play(path);
+          try {
+            await waitFor(
+              () => container.read(replayProvider).frames.isNotEmpty,
+              reason: 'replay never loaded',
+            );
+            expect(container.read(activeConnectorProvider).id, 'mock');
+            expect(container.read(activeConnectorIdProvider).value, 'segfault');
+          } finally {
+            replay.clear();
+          }
+          expect(container.read(activeConnectorIdProvider).value, 'segfault');
         } finally {
-          replay.clear();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
         }
-        expect(container.read(activeConnectorIdProvider).value, 'segfault');
-      } finally {
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
-      }
-    });
+      },
+    );
   });
 
   group('link-rate stability', () {
@@ -528,6 +620,7 @@ void main() {
       final container = newContainer();
       final config = container.read(serialConfigProvider.notifier);
       config.setPort('MOCK-BQ');
+      await config.enableFlight();
       config.connect();
       final arrivals = <({LinkStats snap, int atMs})>[];
       final sub = worker.linkStatsStream.listen(
@@ -657,7 +750,7 @@ void main() {
       },
     );
 
-    test('switching connectors clears the live flight', () async {
+    test('changing flight setup clears the live flight', () async {
       final container = newContainer();
       await connectMock(container);
       try {
@@ -665,8 +758,12 @@ void main() {
           () => container.read(telemetryStoreProvider).packetCount > 0,
           reason: 'no live frames ingested',
         );
-        // Segfault framing cannot parse the MOCK bytestream: the store must
-        // drop stale frames instead of mixing vocabularies.
+        expect(
+          await container
+              .read(serialConfigProvider.notifier)
+              .clearFlightSetup(),
+          isTrue,
+        );
         await container
             .read(serialConfigProvider.notifier)
             .setConnector('segfault');

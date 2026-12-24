@@ -618,6 +618,7 @@ Future<RecordingHeader?> finalizeRecordingFile(
         parser,
         chunk.payload,
         timestampMs: chunk.tsMs,
+        launch: launch,
       )) {
         packetCount++;
         final frame = primary.project(packet);

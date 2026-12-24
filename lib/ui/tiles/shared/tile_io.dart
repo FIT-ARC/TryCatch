@@ -37,7 +37,11 @@ String satelliteTileUrl(int x, int y, int z) =>
 
 /// Downloads [url] (`null` on any failure or empty body). Creates its own
 /// client unless [client] is given (precache passes a shared one).
-Future<Uint8List?> fetchTileBytes(Uri url, {HttpClient? client}) async {
+Future<Uint8List?> fetchTileBytes(
+  Uri url, {
+  HttpClient? client,
+  void Function()? onUnavailable,
+}) async {
   final owned = client == null;
   final http = client ?? HttpClient();
   HttpClientRequest? request;
@@ -48,6 +52,10 @@ Future<Uint8List?> fetchTileBytes(Uri url, {HttpClient? client}) async {
     final response = await request.close().timeout(
       AppConfig.tileResponseTimeout,
     );
+    if (response.statusCode == HttpStatus.notFound ||
+        response.statusCode == HttpStatus.gone) {
+      onUnavailable?.call();
+    }
     if (response.statusCode != 200) {
       request.abort();
       return null;

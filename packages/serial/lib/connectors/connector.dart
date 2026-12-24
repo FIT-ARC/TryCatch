@@ -6,6 +6,8 @@ library;
 
 import 'dart:typed_data';
 
+import '../worker/protocol.dart' show LaunchRef;
+
 import 'mission.dart';
 
 import '../telemetry/rocket_commands.dart' show UplinkDescription;
@@ -275,6 +277,7 @@ abstract class TelemetryConnector {
     ConnectorStreamParser parser,
     Uint8List chunk, {
     int? timestampMs,
+    LaunchRef? launch,
   }) {
     final vehicle = mission.vehicles.first;
     return [

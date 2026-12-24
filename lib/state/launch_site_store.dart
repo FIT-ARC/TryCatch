@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../foundation/store.dart';
 import '../services/prefs_keys.dart';
+import 'telemetry_provider.dart';
 
 /// A launch site: coordinates, MSL altitude and a display name.
 class LaunchSite {
@@ -115,9 +116,20 @@ final launchSiteProvider =
 );
 
 /// Synchronous convenience view of the currently selected site.
-final currentLaunchSiteProvider = Provider<LaunchSite?>(
-  (ref) => ref.watch(launchSiteProvider).value?.selected,
-);
+final currentLaunchSiteProvider = Provider<LaunchSite?>((ref) {
+  final launch = ref.watch(
+    serialStatusProvider.select((status) => status.value?.launch),
+  );
+  if (launch != null) {
+    return LaunchSite(
+      name: launch.name,
+      latitude: launch.latitude,
+      longitude: launch.longitude,
+      altitudeMsl: launch.mslM,
+    );
+  }
+  return ref.watch(launchSiteProvider).value?.selected;
+});
 
 /// Dev-only seeded launch site matching the mock flight simulator's pad
 /// (Prague, MSL 403 m). Only ever seeded/visible in debug builds — release

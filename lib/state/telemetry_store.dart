@@ -174,26 +174,12 @@ class TelemetryStore extends SessionStore<TelemetryState> with StoreTicker {
 
     // Clear the live flight when the connector changes: framings are
     // connector-specific, so stale frames must not mix with the new ones.
-    // Replays override the connector in memory and own the store contents,
-    // so they are exempt.
+    // Replay owns the store while its timeline is active.
     ref.listen(activeConnectorIdProvider, (previous, next) {
       if (state.replaying) return;
       final prevId = previous?.value ?? defaultConnectorId;
       final nextId = next.value ?? defaultConnectorId;
       if (prevId != nextId) clear();
-    });
-
-    // Clear the flight when the connection drops or the port changes.
-    ref.listen(serialStatusProvider, (previous, next) {
-      next.whenData((status) {
-        final name = status.connectedPort ?? '';
-        if (state.sourceName.isNotEmpty &&
-            name.isNotEmpty &&
-            name != state.sourceName &&
-            !state.replaying) {
-          clear(sourceName: name);
-        }
-      });
     });
 
     return TelemetryState(

@@ -10,8 +10,7 @@ import '../../state/telemetry_provider.dart';
 /// Headless bridge: watches serial worker events and pushes toasts.
 ///
 /// Mounted once in [AppShell] (renders nothing). Three sources:
-/// - [serialErrorsProvider]: every worker [ErrorEvent] → toast (also
-///   resolves an in-flight connect mark). Messages about a lost port surface
+/// - [serialErrorsProvider]: every worker [ErrorEvent] → toast. Messages about a lost port surface
 ///   as a "Port disconnected" warning, everything else as "Serial error".
 /// - [availablePortsProvider]: one "Ports refreshed" toast per explicit
 ///   rescan (armed by [SerialConfigNotifier.refreshPorts]; startup scans
@@ -38,9 +37,6 @@ class SerialToastBridge extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     ref.listen(serialErrorsProvider, (_, next) {
       next.whenData((event) {
-        // Any worker error resolves an in-flight connect attempt (the toast
-        // below is the visible answer); then surface it.
-        ref.read(serialConfigProvider.notifier).clearConnecting();
         final disconnect = isDisconnectMessage(event.message);
         if (disconnect) {
           ref.warningToast(event.message, title: 'Port disconnected');

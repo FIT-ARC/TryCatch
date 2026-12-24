@@ -189,8 +189,7 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
           ],
         ),
       );
-      if (confirm != true) return;
-      ref.read(serialConfigProvider.notifier).stopRecording();
+      if (confirm != true || !mounted) return;
     }
     setState(() => _loadingPath = recording.path);
     try {

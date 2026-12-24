@@ -63,7 +63,9 @@ class _RecordingControlsState extends ConsumerState<RecordingControls> {
     final connected = status.isConnected;
     if (status.isRecording) {
       child = Tooltip(
-        message: 'Stop recording',
+        message: connected
+            ? 'Stop recording'
+            : 'Recording · waiting for serial. Click to stop.',
         child: FilledButton(
           onPressed: ref.read(serialConfigProvider.notifier).stopRecording,
           style: FilledButton.styleFrom(
@@ -92,7 +94,7 @@ class _RecordingControlsState extends ConsumerState<RecordingControls> {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      _elapsed(),
+                      connected ? _elapsed() : 'No link',
                       style: AppText.mono.copyWith(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w700,
@@ -112,9 +114,12 @@ class _RecordingControlsState extends ConsumerState<RecordingControls> {
       final pending = ref.watch(
         serialConfigProvider.select((s) => s.recordingPending),
       );
-      final canRecord = connected && hasSite && !pending;
+      final canRecord =
+          connected && hasSite && status.launch != null && !pending;
       child = Tooltip(
-        message: !connected
+        message: status.launch == null
+            ? 'Save the flight config first'
+            : !connected
             ? 'Connect first — recording needs a live link'
             : !hasSite
             ? 'Set a launch site in Settings first — recordings require one'

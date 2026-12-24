@@ -72,6 +72,7 @@ class FileParser {
           parser,
           chunk,
           timestampMs: timestampMs,
+          launch: fileHeader.launchRef,
         )) {
           final frame = primary.project(packet);
           if (frame != null) yield frame;

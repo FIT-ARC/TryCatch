@@ -8,8 +8,8 @@ import '../worker/protocol.dart';
 /// complete [TelemetryPacket] instances based on the configured framing.
 ///
 /// Frames whose trailing CRC16 does not match are treated as garbage and
-/// silently dropped — the buffer still advances past them so a corrupt frame
-/// cannot desynchronize the stream.
+/// discarded up to the next sync word so a partial frame cannot consume
+/// the start of the next valid packet.
 ///
 /// The parser also keeps cumulative byte counters ([totalBytes],
 /// [matchedBytes], [garbageBytes], [crcErrorBytes]) so the UI can report
@@ -44,7 +44,7 @@ class PacketParser {
   /// Frames dropped on CRC mismatch.
   int crcErrorCount = 0;
 
-  /// Bytes consumed by CRC-failed frames (whole packet length each).
+  /// Bytes discarded while recovering from CRC-failed frames.
   int crcErrorBytes = 0;
 
   /// Bytes that arrived but never became one of our packets (unknown).
@@ -92,16 +92,21 @@ class PacketParser {
         ),
       );
 
-      // Advance buffer past this packet.
-      _cursor += _totalPacketLength;
+      final end = _cursor + _totalPacketLength;
 
-      // Drop frames with a bad CRC.
+      // Recover a sync word inside the failed candidate, including at a chunk boundary.
       if (!FrameCodec.verifyCrc(payload)) {
         crcErrorCount++;
-        crcErrorBytes += _totalPacketLength;
+        final failedStart = _cursor++;
+        final next = _indexOfStartWord();
+        final splitSync =
+            end == _buf.length && _buf.last == TelemetryFraming.startByte0;
+        _cursor = next >= 0 && next < end ? next : (splitSync ? end - 1 : end);
+        crcErrorBytes += _cursor - failedStart;
         continue;
       }
 
+      _cursor = end;
       matchedPackets++;
       matchedBytes += _totalPacketLength;
 

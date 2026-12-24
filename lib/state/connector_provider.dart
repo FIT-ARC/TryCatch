@@ -4,16 +4,16 @@ import 'package:serial/serial.dart';
 
 import '../foundation/store.dart';
 import '../services/prefs_keys.dart';
+import 'replay_controller.dart';
+import 'telemetry_provider.dart';
 
 /// Stable id of the active telemetry connector (e.g. `'mock'`).
 ///
 /// Persisted in [SharedPreferences]; unknown stored ids fall back to
 /// [defaultConnectorId]. The settings toggle writes through [ConnectorIdStore.set];
-/// replay playback overrides in memory ([persist] false) and restores on stop.
+/// replay resolves its own connector independently.
 final activeConnectorIdProvider =
-    AsyncNotifierProvider<ConnectorIdStore, String>(
-  ConnectorIdStore.new,
-);
+    AsyncNotifierProvider<ConnectorIdStore, String>(ConnectorIdStore.new);
 
 /// The active [TelemetryConnector], resolved from [activeConnectorIdProvider].
 ///
@@ -21,7 +21,24 @@ final activeConnectorIdProvider =
 /// flight events, capability gates) watches this: switching connectors
 /// re-resolves states/commands/events/capabilities across the UI.
 final activeConnectorProvider = Provider<TelemetryConnector>((ref) {
-  final id = ref.watch(activeConnectorIdProvider).value ?? defaultConnectorId;
+  final replayId = ref.watch(
+    replayProvider.select(
+      (state) => state.isActive && !state.isLoading && state.errorMsg == null
+          ? state.connectorId
+          : null,
+    ),
+  );
+  if (replayId != null) return connectorById(replayId) ?? mockConnector;
+  final flightId = ref.watch(
+    serialStatusProvider.select(
+      (status) =>
+          status.value?.launch != null ? status.value?.connectorId : null,
+    ),
+  );
+  final id =
+      flightId ??
+      ref.watch(activeConnectorIdProvider).value ??
+      defaultVisibleConnectorId;
   return connectorById(id) ?? mockConnector;
 });
 
@@ -49,16 +66,11 @@ class ConnectorIdStore extends PersistedStore<String> {
   @override
   Future<String> build() => loadPersisted();
 
-  /// Selects the connector, persisting unless [persist] is false (replay's
-  /// in-memory override). Unknown ids are ignored. Dev-only connectors can
-  /// only be *persisted* in debug builds; replay may still override to them
-  /// in memory ([persist] false) so dev-stamped recordings replay in
-  /// release.
-  Future<void> set(String id, {bool persist = true}) async {
-    if (!isKnownConnectorId(id)) return;
-    if (persist && !kDebugMode && isDevOnlyConnectorId(id)) return;
-    stage(id);
-    if (!persist) return;
-    await writeRaw(id);
+  Future<void> set(String id) async {
+    if (!isKnownConnectorId(id) || (!kDebugMode && isDevOnlyConnectorId(id))) {
+      return;
+    }
+    await future;
+    if (ref.mounted) await save(id);
   }
 }

@@ -7,6 +7,7 @@ import '../../core/app_config.dart';
 import '../../session/feedback.dart';
 import '../../state/telemetry_provider.dart';
 import '../../state/launch_site_store.dart';
+import 'flight_config_dialog.dart';
 
 /// Compact connection control for the top bar: port picker, rescan and link
 /// action fused into one pill — the segments share the outer border with
@@ -26,6 +27,38 @@ class SerialControls extends ConsumerWidget {
 
   const SerialControls({super.key});
 
+  Future<void> _pickPort(BuildContext context, WidgetRef ref) async {
+    final notifier = ref.read(serialConfigProvider.notifier);
+    try {
+      final ports = await notifier.scanPorts();
+      if (!context.mounted) return;
+      final anchor = context.findRenderObject()! as RenderBox;
+      final overlayContext = Overlay.of(context).context;
+      final overlay = overlayContext.findRenderObject()! as RenderBox;
+      final origin = anchor.localToGlobal(Offset.zero, ancestor: overlay);
+      final port = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromSize(origin & anchor.size, overlay.size),
+        items: [
+          if (ports.isEmpty)
+            const PopupMenuItem(
+              enabled: false,
+              child: Text('No serial ports found'),
+            ),
+          for (final port in ports)
+            PopupMenuItem(value: port, child: Text(port)),
+        ],
+      );
+      if (!context.mounted || port == null) return;
+      notifier.setPort(port);
+      await notifier.connect();
+    } catch (_) {
+      if (context.mounted) {
+        ref.errorToast('Could not scan serial ports — retry.');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ports = ref.watch(availablePortsProvider).value ?? const [];
@@ -37,16 +70,23 @@ class SerialControls extends ConsumerWidget {
       currentLaunchSiteProvider.select((site) => site != null),
     );
 
-    // Resolve the in-flight connect mark: the worker answered with a live
-    // link (idempotent; also covers the "connected to another port" edge).
-    // Failures clear via the toast bridge's error listener below.
-    ref.listen(serialStatusProvider, (_, next) {
-      next.whenData((s) {
-        if (s.isConnected) {
-          ref.read(serialConfigProvider.notifier).clearConnecting();
-        }
-      });
-    });
+    if (status.launch == null &&
+        !status.isConnected &&
+        config.connectingPort == null) {
+      return SizedBox(
+        width: AppConfig.topBarChipWidth,
+        height: 32,
+        child: OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: AppColors.warning,
+            side: BorderSide(color: AppColors.warning),
+          ),
+          onPressed: () => showFlightConfigDialog(context),
+          icon: const Icon(Icons.location_on_outlined, size: 16),
+          label: const Text('Configure flight'),
+        ),
+      );
+    }
 
     final selected = config.selectedPort;
     final effectiveSelected =
@@ -99,38 +139,28 @@ class SerialControls extends ConsumerWidget {
                           icon: Icons.lock,
                         ),
                       )
-                    : PopupMenuButton<String>(
-                        enabled: hasSite,
-                        tooltip: !hasSite
-                            ? 'Select a launch site first'
-                            : ports.isEmpty
-                            ? 'No serial ports found — plug in the radio'
-                            : 'Select a serial port',
-                        borderRadius: BorderRadius.circular(
-                          AppDimens.radiusSmall,
-                        ),
-                        padding: EdgeInsets.zero,
-                        onSelected: notifier.setPort,
-                        itemBuilder: (context) => [
-                          for (final p in ports)
-                            PopupMenuItem(
-                              value: p,
-                              child: Text(
-                                p,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                    : Builder(
+                        builder: (context) => Tooltip(
+                          message: 'Select a serial port',
+                          child: InkWell(
+                            mouseCursor: connecting == null
+                                ? SystemMouseCursors.click
+                                : SystemMouseCursors.basic,
+                            onTap: connecting == null
+                                ? () => _pickPort(context, ref)
+                                : null,
+                            child: _SegmentLabel(
+                              text:
+                                  connecting ??
+                                  effectiveSelected ??
+                                  (ports.isEmpty ? 'No ports' : 'Port'),
+                              textColor:
+                                  (connecting ?? effectiveSelected) == null
+                                  ? AppColors.mutedForeground
+                                  : AppColors.foreground,
+                              icon: Icons.arrow_drop_down,
                             ),
-                        ],
-                        child: _SegmentLabel(
-                          text:
-                              connecting ??
-                              (effectiveSelected ??
-                                  (ports.isEmpty ? 'No ports' : 'Port')),
-                          textColor: (connecting ?? effectiveSelected) == null
-                              ? AppColors.mutedForeground
-                              : AppColors.foreground,
-                          icon: Icons.arrow_drop_down,
+                          ),
                         ),
                       ),
               ),

@@ -16,6 +16,17 @@ void main() {
       parser = PacketParser();
     });
 
+    test('recovers the first intact packet after a truncated frame', () {
+      final truncated = validPacket(5);
+      final next = validPacket(6);
+      expect(parser.feed(Uint8List.sublistView(truncated, 0, 20)), isEmpty);
+      expect(parser.feed(Uint8List.sublistView(next, 0, 1)), isEmpty);
+      final packets = parser.feed(Uint8List.sublistView(next, 1));
+      expect(packets, hasLength(1));
+      expect(parser.matchedBytes, next.length);
+      expect(parser.crcErrorBytes + parser.garbageBytes, 20);
+    });
+
     test('parses a single packet correctly with custom timestamp', () {
       const customTimestamp = 1700000000000;
       final packets =

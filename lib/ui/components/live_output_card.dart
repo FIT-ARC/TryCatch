@@ -213,20 +213,24 @@ class _LiveSharingControlsState extends ConsumerState<LiveSharingControls> {
       children: [
         Material(
           color: AppColors.fixedTransparent,
-          child: SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text(
-              'Live sharing server',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          child: Tooltip(
+            message: hasSite
+                ? ""
+                : "Select a launch site to start live sharing",
+            child: SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Live sharing server',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              value: config.enabled,
+              // Locked while serving (edit after switching off), and
+              // disabled over invalid input (fix the error to enable).
+              // Turning off always stays available, including on error.
+              onChanged: (_fieldsValid && hasSite) || config.enabled
+                  ? (v) => _setEnabled(v)
+                  : null,
             ),
-            value: config.enabled,
-            // Locked while serving (edit after switching off), and
-            // disabled over invalid input (fix the error to enable).
-            // Turning off always stays available, including on error.
-            subtitle: hasSite ? null : const Text('Select a launch site first'),
-            onChanged: (_fieldsValid && hasSite) || config.enabled
-                ? (v) => _setEnabled(v)
-                : null,
           ),
         ),
         Opacity(

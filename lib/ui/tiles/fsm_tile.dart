@@ -391,6 +391,9 @@ class _StateChip extends StatelessWidget {
             ),
             child: InkWell(
               onTap: enabled ? onTap : null,
+              mouseCursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
               borderRadius: BorderRadius.circular(6),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

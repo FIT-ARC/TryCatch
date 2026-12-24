@@ -269,6 +269,7 @@ ThemeData buildAppTheme({bool dark = false}) {
               ),
             ),
             popupMenuTheme: PopupMenuThemeData(
+              mouseCursor: _clickableCursor,
               color: AppColors.card,
               surfaceTintColor: Colors.transparent,
               elevation: 6,

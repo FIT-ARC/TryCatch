@@ -47,11 +47,26 @@ of its decoded series at the playhead.
 
 ## Connection and recording lifecycle
 
-A selected launch site is required before choosing/rescanning a port, connecting,
-starting a recording or dispatching uplink commands. Controls show the missing
-prerequisite. Disconnect and stop remain available. The site is stamped into
-each recording header. Replay uses the recording's site and connector and
-disconnects live radio before playback.
+The flight config dialog selects the connector and launch site. The port
+control opens the dialog while setup is unlocked. Settings manages launch
+site presets and also opens the dialog. **Save config** snapshots both
+choices in the worker and opens the port picker. Its port can change
+independently. Choosing a port scans available names first and opens
+the chosen port directly. Connect and record start await their own worker
+replies. A start request carries the connection generation captured before
+resolving the recording path.
+
+Disconnect leaves the flight setup, connector stream, recording and live
+history intact. The recorder writes raw chunks only when bytes arrive, so
+replay preserves gaps without adding port events to the file. The same parser
+consumes the stream on live and replay paths. The launch snapshot is supplied
+to connector decoding and stamped in the recording header. Missions with
+wire-defined GPS origins retain those origins.
+
+Changing flight setup disconnects and clears flight buffers after confirmation.
+The worker finalizes any open recording before changing setup. Replay resolves
+its mission and pad from the file without changing preferences or the worker's
+live flight setup, and releases the live link before playback.
 
 SerialWorker runs independently of UI rendering. It owns its receive ports,
 reports unexpected exit/error as disconnected status, and has an acknowledged
@@ -89,6 +104,11 @@ atlases pack native pad imagery beside a smaller outer/mid column, with an
 detail without restoring a large, mostly empty vertical atlas. Rasterization and
 UV conversion share the same layout; tier blend order stays in one mesh.
 Mip generation is disabled. GPU resources are shared between views.
+Settings checks offline-map coverage on demand and keeps the last result
+for the app session. Coverage counts unique URLs and excludes confirmed
+provider gaps. Expired tiles remain usable offline, and refreshing them
+replaces the cached copy only after a usable download.
+
 Imagery, DEM and retained terrain caches have bounded entry counts. Eviction
 drops cache references; active views retain their patches, and Flutter releases
 native image handles when their Dart references are collected. Shared images

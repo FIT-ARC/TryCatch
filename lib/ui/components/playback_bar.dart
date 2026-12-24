@@ -559,48 +559,51 @@ class _SpeedMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<double>(
-      initialValue: speed,
-      enabled: enabled,
-      tooltip: enabled ? 'Playback speed' : 'Loading flight…',
-      padding: EdgeInsets.zero,
-      onSelected: onSelect,
-      itemBuilder: (context) => [
-        for (final s in ReplayController.speeds)
-          PopupMenuItem(
-            value: s,
-            child: Text(
-              _label(s),
-              style: TextStyle(
-                fontFamily: AppText.monoFamily,
-                fontWeight: FontWeight.w700,
-                color: s == speed ? AppColors.pinkDeep : AppColors.foreground,
-              ),
-            ),
-          ),
-      ],
-      child: SizedBox(
-        height: 32,
-        child: Padding(
-          padding: const EdgeInsets.only(left: 10, right: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _label(speed),
-                style: AppText.mono.copyWith(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.foreground,
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: PopupMenuButton<double>(
+        initialValue: speed,
+        enabled: enabled,
+        tooltip: enabled ? 'Playback speed' : 'Loading flight…',
+        padding: EdgeInsets.zero,
+        onSelected: onSelect,
+        itemBuilder: (context) => [
+          for (final s in ReplayController.speeds)
+            PopupMenuItem(
+              value: s,
+              child: Text(
+                _label(s),
+                style: TextStyle(
+                  fontFamily: AppText.monoFamily,
+                  fontWeight: FontWeight.w700,
+                  color: s == speed ? AppColors.pinkDeep : AppColors.foreground,
                 ),
               ),
-              const SizedBox(width: 2),
-              Icon(
-                Icons.arrow_drop_down,
-                size: 16,
-                color: AppColors.mutedForeground,
-              ),
-            ],
+            ),
+        ],
+        child: SizedBox(
+          height: 32,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 10, right: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _label(speed),
+                  style: AppText.mono.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.foreground,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.arrow_drop_down,
+                  size: 16,
+                  color: AppColors.mutedForeground,
+                ),
+              ],
+            ),
           ),
         ),
       ),

@@ -1,11 +1,9 @@
-import '../../state/connector_provider.dart';
 import '../../state/theme_mode_provider.dart';
 
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:serial/serial.dart';
 
 import '../../theme/app_colors.dart';
 import '../../session/feedback.dart';
@@ -13,22 +11,26 @@ import '../../session/flight_reset.dart';
 import '../components/copy_button.dart';
 import '../components/live_output_card.dart';
 import '../components/launch_site_dialog.dart';
-import '../components/option_row.dart';
 import '../tiles/shared/map_tiles.dart';
 import '../../core/format.dart';
 import '../../state/launch_site_store.dart';
+import '../../state/connector_provider.dart';
 import '../../state/replay_controller.dart';
 import '../../state/telemetry_provider.dart';
 import '../../state/telemetry_store.dart';
+import '../components/flight_config_dialog.dart';
 
-/// Settings screen, VSCode style: one scrolling page with a session banner
-/// on top, an about hero card, then one flat section per group in task order.
-///
-/// Sections carry their own header and are split by hairlines instead of
-/// cards, so the page reads as a single flow: flight memory, about, launch
-/// site, connector, offline maps, live sharing, display. Only the banner is
-/// a session action; everything below it is persisted (sites, connector,
-/// bridge config, theme) or the on-disk tile cache.
+final _mapCoverageProvider =
+    NotifierProvider<_MapCoverage, List<SiteCacheCoverage>>(_MapCoverage.new);
+
+class _MapCoverage extends Notifier<List<SiteCacheCoverage>> {
+  @override
+  List<SiteCacheCoverage> build() => const [];
+
+  void update(List<SiteCacheCoverage> coverage) => state = coverage;
+}
+
+/// Settings groups share a flat layout with section dividers.
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -43,20 +45,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   int _total = 0;
   String? _notice;
   Timer? _noticeTimer;
-  List<SiteCacheCoverage> _coverage = const [];
-  bool _coverageReady = false;
-
-  /// Selects a preset by name (settings rows select inline; the dialog
-  /// only adds/edits).
-  Future<void> _selectSite(String name) async {
-    final presets =
-        ref.read(launchSiteProvider).value?.presets ?? const <LaunchSite>[];
-    for (final preset in presets) {
-      if (preset.name != name) continue;
-      await ref.read(launchSiteProvider.notifier).select(preset);
-      return;
-    }
-  }
 
   /// Clears the flight buffers via FlightReset: telemetry, commands,
   /// channel history. Disabled with no data or mid-replay by the caller.
@@ -108,56 +96,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshIfNeeded());
-  }
-
-  @override
   void dispose() {
     _noticeTimer?.cancel();
     super.dispose();
   }
 
-  static String _presetsKey(List<LaunchSite> presets) => presets
-      .map(
-        (p) =>
-            '${p.name}|${p.latitude.toStringAsFixed(5)}|${p.longitude.toStringAsFixed(5)}',
-      )
-      .join(';');
-
-  void _refreshIfNeeded() {
-    final asyncVal = ref.read(launchSiteProvider);
-    if (!asyncVal.hasValue) return;
-    final presets = asyncVal.value?.presets ?? const <LaunchSite>[];
-    if (presets.isEmpty) {
-      if (mounted && !_coverageReady) {
-        setState(() {
-          _coverage = const [];
-          _coverageReady = true;
-        });
-      }
-      return;
-    }
-    unawaited(_refreshCoverage(presets));
-  }
-
-  /// Reads cache coverage and keeps it visible persistently (no auto-clear:
-  /// the section always reflects the current cache state).
   Future<void> _refreshCoverage(List<LaunchSite> presets) async {
     if (_loadingCoverage || _downloading) return;
     if (!mounted) return;
-    setState(() => _loadingCoverage = true);
+    setState(() {
+      _loadingCoverage = true;
+      _done = 0;
+      _total = 0;
+    });
     try {
-      final coverage = await tileCacheCoverage(presets);
+      final coverage = await tileCacheCoverage(
+        presets,
+        onProgress: (done, total) {
+          if (!mounted || (_done == done && _total == total)) return;
+          setState(() {
+            _done = done;
+            _total = total;
+          });
+        },
+      );
       if (!mounted) return;
-      setState(() {
-        _coverage = coverage;
-        _coverageReady = true;
-      });
+      ref.read(_mapCoverageProvider.notifier).update(coverage);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _coverageReady = true);
       _flashNotice('Could not check downloads.');
     } finally {
       if (mounted) setState(() => _loadingCoverage = false);
@@ -173,7 +139,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
   }
 
-  Future<void> _downloadAll(List<LaunchSite> presets) async {
+  Future<void> _downloadAll(
+    List<LaunchSite> presets, {
+    required bool refreshStale,
+  }) async {
     if (_downloading) return;
     _noticeTimer?.cancel();
     setState(() {
@@ -185,6 +154,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     try {
       final (:fetched, :total) = await precacheLaunchSites(
         presets,
+        refreshStale: refreshStale,
         onProgress: (done, total) {
           if (!mounted) return;
           setState(() {
@@ -214,30 +184,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final state = ref.watch(launchSiteProvider);
     final siteState = state.value ?? const LaunchSiteState();
 
-    // Refresh the persistent cache state when the saved sites change
-    // (including the first load). Listener fires outside build, so
-    // setState inside [_refreshCoverage] is safe.
-    ref.listen(launchSiteProvider, (prev, next) {
-      final p = next.value?.presets ?? const <LaunchSite>[];
-      final pp = prev?.value?.presets ?? const <LaunchSite>[];
-      if (_presetsKey(p) != _presetsKey(pp)) {
-        if (p.isEmpty) {
-          _noticeTimer?.cancel();
-          setState(() {
-            _coverage = const [];
-            _coverageReady = true;
-            _notice = null;
-          });
-        } else {
-          unawaited(_refreshCoverage(p));
-        }
-      }
-    });
-
     final replaying = ref.watch(replayProvider.select((s) => s.isActive));
     // Clearing mid-replay would corrupt the replay state.
     final hasData = ref.watch(
       telemetryStoreProvider.select((s) => s.packetCount > 0),
+    );
+    final retainedSeconds = ref.watch(
+      telemetryStoreProvider.select((state) {
+        final history = state.history;
+        return history.isEmpty
+            ? null
+            : (history.newest(0).receivedAtMs -
+                      history.oldest(0).receivedAtMs) ~/
+                  1000;
+      }),
     );
     final canClear = hasData && !replaying;
 
@@ -256,15 +216,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 1. Session banner: the only non-setting on the screen,
-                // visually distinct from the persisted sections below.
-                _ClearStrip(
-                  canClear: canClear,
-                  onClear: () => _confirmClearFlight(context),
-                ),
-                const SizedBox(height: 48),
-                // 2. About hero as a card so it reads apart from the
-                // session banner above and the flat sections below.
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
@@ -277,7 +228,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
                         '{TryCatch}',
@@ -289,20 +239,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Ground station for model rocket telemetry, control and post flight analysis.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.mutedForeground,
-                        ),
+                        'Ground station for model rocket telemetry',
+                        style: _Type.secondary,
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 8),
+                _Section(
+                  title: 'PACKET BUFFERS',
+                  action: TextButton.icon(
+                    onPressed: canClear
+                        ? () => _confirmClearFlight(context)
+                        : null,
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.destructive,
+                    ),
+                    icon: const Icon(Icons.delete_outline, size: 16),
+                    label: const Text('Clear'),
+                  ),
+                  child: Text(
+                    retainedSeconds == null
+                        ? 'No packets buffered'
+                        : retainedSeconds < 1
+                        ? 'Currently holds less than 1 second'
+                        : 'Currently holds the last $retainedSeconds ${retainedSeconds == 1 ? 'second' : 'seconds'}',
+                    style: _Type.secondary,
+                  ),
+                ),
+                const _SectionDivider(),
+                _flightSetupSection(),
                 const _SectionDivider(),
                 _launchSiteSection(siteState),
-                const _SectionDivider(),
-                _connectorSection(),
                 const _SectionDivider(),
                 _offlineMapsSection(siteState),
                 const _SectionDivider(),
@@ -320,364 +288,180 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _launchSiteSection(LaunchSiteState siteState) {
-    final serialStatus = ref.watch(serialStatusProvider).value;
-    final recording = serialStatus?.isRecording ?? false;
-    final site = siteState.selected;
+  Widget _flightSetupSection() {
+    final replaying = ref.watch(
+      replayProvider.select((state) => state.isActive),
+    );
+    final pending = ref.watch(
+      serialConfigProvider.select(
+        (state) => state.connectingPort != null || state.recordingPending,
+      ),
+    );
     return _Section(
-      title: 'LAUNCH SITE',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Locked while recording: the file stamps this site.
-          AbsorbPointer(
-            absorbing: recording,
-            child: Opacity(
-              opacity: recording ? 0.45 : 1.0,
-              child: RadioGroup<String>(
-                groupValue: site?.name,
-                onChanged: (name) {
-                  if (!recording && name != null) {
-                    _selectSite(name);
-                  }
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final preset in siteState.presets) ...[
-                      OptionRow(
-                        selected: preset.name == site?.name,
-                        onTap: recording
-                            ? null
-                            : () => _selectSite(preset.name),
-                        radioValue: preset.name,
-                        title: isMockLaunchSite(preset)
-                            ? '${preset.name} · debug, not saved'
-                            : preset.name,
-                        subtitle:
-                            '${formatLatLon(preset.latitude, preset.longitude)} · ${preset.altitudeMsl.toStringAsFixed(0)} m MSL',
-                        subtitleStyle: AppText.mono.copyWith(
-                          fontSize: 11,
-                          color: AppColors.mutedForeground,
-                        ),
-                        showCheck: false,
-                        actions: [
-                          CopyButton(
-                            text: preset.toShareString(),
-                            iconOnly: true,
-                          ),
-                          if (!isMockLaunchSite(preset)) ...[
-                            _RowAction(
-                              tooltip: 'Edit site',
-                              icon: Icons.edit_outlined,
-                              onTap: recording
-                                  ? null
-                                  : () => showEditSiteDialog(context, preset),
-                            ),
-                            _RowAction(
-                              tooltip: 'Remove site',
-                              icon: Icons.delete_outline,
-                              onTap: recording
-                                  ? null
-                                  : () => _deleteSite(preset),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                    ],
-                    if (siteState.presets.isEmpty)
-                      Text(
-                        'No saved sites yet — add the first one.',
-                        style: _Type.secondary,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          // Site actions sit with the list they act on, not up in the
-          // header, so it is clear what they belong to.
-          if (recording) ...[
-            Text('Cannot be changed while recording.', style: _Type.secondary),
-            const SizedBox(height: 10),
-          ],
-          const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              TextButton.icon(
-                onPressed: recording ? null : () => showAddSiteDialog(context),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add'),
-              ),
-              TextButton.icon(
-                onPressed: recording
-                    ? null
-                    : () => showImportSiteDialog(context),
-                icon: const Icon(Icons.download_outlined, size: 16),
-                label: const Text('Import'),
-              ),
-            ],
-          ),
-        ],
+      title: 'FLIGHT CONFIG',
+      action: TextButton.icon(
+        onPressed: replaying || pending
+            ? null
+            : () => showFlightConfigDialog(context),
+        icon: const Icon(Icons.edit_outlined, size: 16),
+        label: const Text('Edit flight config'),
+      ),
+      child: Text(
+        '${ref.watch(activeConnectorProvider).displayName} · ${ref.watch(currentLaunchSiteProvider)?.name ?? 'No launch site selected'}',
+        style: _Type.secondary,
       ),
     );
   }
 
-  Widget _connectorSection() {
-    final connectorId =
-        ref.watch(activeConnectorIdProvider).value ?? defaultVisibleConnectorId;
-    final replaying = ref.watch(replayProvider.select((s) => s.isActive));
-    final serialStatus = ref.watch(serialStatusProvider).value;
-    final connected = serialStatus?.isConnected ?? false;
-    final recording = serialStatus?.isRecording ?? false;
-    // Locked while replaying, recording, or connected: switching
-    // mid-stream wipes the live flight, and mid-recording it mixes
-    // framings under one header stamp. Disconnect (or close the replay)
-    // to switch.
-    final locked = replaying || connected || recording;
+  Widget _launchSiteSection(LaunchSiteState siteState) {
     return _Section(
-      title: 'CONNECTOR',
+      title: 'LAUNCH SITES',
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton.icon(
+            onPressed: () => showAddSiteDialog(context),
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('Add'),
+          ),
+          const SizedBox(width: 6),
+          TextButton.icon(
+            onPressed: () => showImportSiteDialog(context),
+            icon: const Icon(Icons.download_outlined, size: 16),
+            label: const Text('Import'),
+          ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // The picker: compact bordered rows, selected row carries
-          // the accent border + tint.
-          AbsorbPointer(
-            absorbing: locked,
-            child: Opacity(
-              opacity: locked ? 0.45 : 1.0,
-              child: RadioGroup<String>(
-                groupValue: connectorId,
-                onChanged: (id) {
-                  if (!locked && id != null) {
-                    ref.read(serialConfigProvider.notifier).setConnector(id);
-                  }
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final connector in visibleConnectors) ...[
-                      OptionRow(
-                        selected: connector.id == connectorId,
-                        onTap: locked
-                            ? null
-                            : () => ref
-                                  .read(serialConfigProvider.notifier)
-                                  .setConnector(connector.id),
-                        radioValue: connector.id,
-                        title: connector.displayName,
-                        subtitle: connector.description,
-                      ),
-                      const SizedBox(height: 6),
-                    ],
+          for (final preset in siteState.presets) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(preset.name, style: _Type.itemTitle),
+              subtitle: Text(
+                '${formatLatLon(preset.latitude, preset.longitude)} · ${preset.altitudeMsl.toStringAsFixed(0)} m MSL',
+                style: _Type.secondary,
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CopyButton(text: preset.toShareString(), iconOnly: true),
+                  if (!isMockLaunchSite(preset)) ...[
+                    _RowAction(
+                      tooltip: 'Edit site',
+                      icon: Icons.edit_outlined,
+                      onTap: () => showEditSiteDialog(context, preset),
+                    ),
+                    _RowAction(
+                      tooltip: 'Remove site',
+                      icon: Icons.delete_outline,
+                      onTap: () => _deleteSite(preset),
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
-          ),
-          // Lock reason only while locked; unlocked needs no explainer.
-          if (locked) ...[
-            Text(
-              recording
-                  ? 'Cannot be changed while recording.'
-                  : 'Cannot be changed while connected to a port.',
-              style: _Type.secondary,
-            ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
           ],
+          if (siteState.presets.isEmpty) const Text('No saved launch sites.'),
         ],
       ),
     );
   }
 
   Widget _offlineMapsSection(LaunchSiteState siteState) {
-    var cached = 0;
-    var total = 0;
-    for (final c in _coverage) {
-      cached += c.cached;
-      total += c.total;
-    }
+    final presets = siteState.presets;
+    final coverageBySite = {
+      for (final entry in ref.watch(_mapCoverageProvider))
+        (entry.site.name, entry.site.latitude, entry.site.longitude): entry,
+    };
+    final rows = [
+      for (final site in presets)
+        (
+          site: site,
+          coverage: coverageBySite[(site.name, site.latitude, site.longitude)],
+        ),
+    ];
+    final hasStale = rows.any((row) => (row.coverage?.stale ?? 0) > 0);
     final busy = _downloading || _loadingCoverage;
-    final hasSites = siteState.presets.isNotEmpty;
-    final checking = _loadingCoverage || !_coverageReady;
-
-    // One status line + one bar for every state. Only the text, fraction
-    // and colours change — the widgets stay put, so no layout shift.
-    final double overallFraction = total <= 0
-        ? 0
-        : (cached / total).clamp(0.0, 1.0);
-    final String statusText;
-    final Color statusColor;
-    final double? barValue;
-    final Color barColor;
-    if (!hasSites) {
-      statusText = 'No launch sites yet';
-      statusColor = AppColors.mutedForeground;
-      barValue = 0;
-      barColor = AppColors.mutedForeground;
-    } else if (_downloading) {
-      final f = _total > 0 ? (_done / _total).clamp(0.0, 1.0) : null;
-      statusText = f == null
-          ? 'Starting download…'
-          : 'Downloading… ${(f * 100).round()}%';
-      statusColor = AppColors.mutedForeground;
-      barValue = f;
-      barColor = AppColors.info;
-    } else if (_notice != null) {
-      statusText = _notice!;
-      statusColor = AppColors.destructive;
-      barValue = overallFraction;
-      barColor = overallFraction >= 1
-          ? AppColors.success
-          : (overallFraction <= 0
-                ? AppColors.mutedForeground
-                : AppColors.warning);
-    } else if (checking) {
-      statusText = 'Checking…';
-      statusColor = AppColors.mutedForeground;
-      barValue = null;
-      barColor = AppColors.mutedForeground;
-    } else if (total <= 0 || cached <= 0) {
-      statusText = 'Nothing cached yet';
-      statusColor = AppColors.mutedForeground;
-      barValue = 0;
-      barColor = AppColors.mutedForeground;
-    } else if (cached >= total) {
-      statusText = '100% cached offline';
-      statusColor = AppColors.success;
-      barValue = 1;
-      barColor = AppColors.success;
-    } else {
-      statusText = 'Partly cached offline';
-      statusColor = AppColors.warning;
-      barValue = overallFraction;
-      barColor = AppColors.warning;
-    }
-    final statusStyle = _Type.status(statusColor);
-    // Rows are built from presets (known immediately) with coverage looked
-    // up per site, so rows exist from the first frame and only their
-    // trailing label changes — no pop-in shift while checking.
-    SiteCacheCoverage? coverageFor(LaunchSite site) {
-      for (final c in _coverage) {
-        if (c.site.name == site.name &&
-            (c.site.latitude - site.latitude).abs() < 1e-9 &&
-            (c.site.longitude - site.longitude).abs() < 1e-9) {
-          return c;
-        }
-      }
-      return null;
-    }
-
+    final progress = _total > 0 ? (_done / _total).clamp(0.0, 1.0) : null;
     return _Section(
       title: 'OFFLINE MAPS',
+      action: TextButton.icon(
+        onPressed: busy || presets.isEmpty
+            ? null
+            : () => _downloadAll(presets, refreshStale: hasStale),
+        icon: const Icon(Icons.download_outlined, size: 16),
+        label: Text(
+          hasStale ? 'Download updated maps' : 'Download offline maps',
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Which sites + how ready each one is. Rows are built from
-          // presets (known immediately) so they exist from the first
-          // frame and only the trailing label changes.
-          if (hasSites)
-            for (final site in siteState.presets)
-              Builder(
-                builder: (context) {
-                  final cov = coverageFor(site);
-                  final String label;
-                  final Color dot;
-                  final Color labelColor;
-                  if (cov == null) {
-                    label = '…';
-                    dot = AppColors.faint;
-                    labelColor = AppColors.mutedForeground;
-                  } else if (cov.total <= 0 || cov.cached >= cov.total) {
-                    label = 'Ready';
-                    dot = AppColors.success;
-                    labelColor = AppColors.success;
-                  } else if (cov.cached <= 0) {
-                    label = 'Empty';
-                    dot = AppColors.faint;
-                    labelColor = AppColors.mutedForeground;
-                  } else {
-                    final pct = ((cov.cached / cov.total) * 100).round();
-                    label = '$pct%';
-                    dot = AppColors.warning;
-                    labelColor = AppColors.warning;
-                  }
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: dot,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            site.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: _Type.itemTitle,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(label, style: _Type.status(labelColor)),
-                      ],
-                    ),
-                  );
-                },
-              )
-          else
-            Text('Add a launch site to get started.', style: _Type.secondary),
-          const SizedBox(height: 8),
-          // Overall state: one line + one bar for every state. Only
-          // text, value and colour change, so nothing shifts.
-          Text(
-            statusText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: statusStyle,
-          ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: barValue,
-              minHeight: 5,
-              backgroundColor: AppColors.muted,
-              valueColor: AlwaysStoppedAnimation<Color>(barColor),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              TextButton.icon(
-                onPressed: busy || !hasSites
-                    ? null
-                    : () => _downloadAll(siteState.presets),
-                icon: _downloading
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.download_outlined, size: 16),
-                label: Text(
-                  _downloading ? 'Downloading…' : 'Download offline maps',
+          for (final row in rows)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(row.site.name, style: _Type.itemTitle),
+              trailing: switch (row.coverage) {
+                final coverage? when coverage.unavailable > 0 => Tooltip(
+                  message: '${coverage.unavailable} unavailable from provider',
+                  child: _coverageLabel(coverage),
                 ),
-              ),
-            ],
-          ),
+                _ => _coverageLabel(row.coverage),
+              },
+            ),
+          if (presets.isEmpty)
+            Text(
+              'Add a launch site to download offline maps.',
+              style: _Type.secondary,
+            ),
+          if (_notice != null) Text(_notice!, style: _Type.secondary),
+          if (presets.isNotEmpty)
+            _CacheMeter(
+              coverage: rows.map((row) => row.coverage).nonNulls,
+              onCheck: !busy && rows.any((row) => row.coverage == null)
+                  ? () => _refreshCoverage(presets)
+                  : null,
+              activity: _downloading
+                  ? 'Downloading'
+                  : _loadingCoverage
+                  ? 'Checking'
+                  : null,
+              progress: progress,
+            ),
         ],
       ),
+    );
+  }
+
+  Widget _coverageLabel(SiteCacheCoverage? coverage) {
+    if (coverage == null) {
+      return Text('Unchecked', style: _Type.secondary);
+    }
+    final (:cached, :total, :stale, site: _, unavailable: _) = coverage;
+    if (total == 0) return Text('Unavailable', style: _Type.secondary);
+
+    final parts = [
+      if (cached > stale) (cached - stale, 'up to date', AppColors.success),
+      if (stale > 0) (stale, 'expired', AppColors.warning),
+      if (total > cached)
+        (total - cached, 'missing', AppColors.mutedForeground),
+    ];
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (final (index, (count, label, color)) in parts.indexed) ...[
+            if (index > 0) const TextSpan(text: ' · '),
+            TextSpan(text: '$count $label', style: _Type.status(color)),
+          ],
+        ],
+      ),
+      style: _Type.secondary,
+      textAlign: TextAlign.end,
     );
   }
 
@@ -701,6 +485,122 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 }
 
+class _CacheMeter extends StatelessWidget {
+  final Iterable<SiteCacheCoverage> coverage;
+  final VoidCallback? onCheck;
+  final String? activity;
+  final double? progress;
+
+  const _CacheMeter({
+    required this.coverage,
+    required this.onCheck,
+    required this.activity,
+    required this.progress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    var fresh = 0;
+    var expired = 0;
+    var missing = 0;
+    for (final entry in coverage) {
+      fresh += entry.cached - entry.stale;
+      expired += entry.stale;
+      missing += entry.total - entry.cached;
+    }
+    final activity = this.activity;
+    final percent = progress == null ? null : (progress! * 100).round();
+    return Column(
+      children: [
+        SizedBox(
+          height: 32,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox(
+                height: 6,
+                width: double.infinity,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: activity != null
+                      ? LinearProgressIndicator(
+                          value: progress,
+                          semanticsLabel: activity,
+                          semanticsValue: percent == null ? null : '$percent%',
+                          backgroundColor: AppColors.muted,
+                          color: AppColors.info,
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (onCheck == null && fresh > 0)
+                              Expanded(
+                                flex: fresh,
+                                child: ColoredBox(color: AppColors.success),
+                              ),
+                            if (onCheck == null && expired > 0)
+                              Expanded(
+                                flex: expired,
+                                child: ColoredBox(color: AppColors.warning),
+                              ),
+                            if (onCheck != null ||
+                                missing > 0 ||
+                                fresh + expired == 0)
+                              Expanded(
+                                flex: missing > 0 ? missing : 1,
+                                child: ColoredBox(color: AppColors.muted),
+                              ),
+                          ],
+                        ),
+                ),
+              ),
+              if (onCheck case final check?)
+                TextButton.icon(
+                  onPressed: check,
+                  style: TextButton.styleFrom(
+                    backgroundColor: AppColors.background,
+                  ),
+                  icon: const Icon(Icons.fact_check_outlined, size: 16),
+                  label: const Text('Check'),
+                ),
+            ],
+          ),
+        ),
+        if (activity != null)
+          Text(
+            percent == null
+                ? '$activity offline maps…'
+                : '$activity offline maps · $percent%',
+            style: _Type.secondary,
+          )
+        else if (onCheck != null)
+          const SizedBox(height: 18)
+        else
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              for (final (label, color) in [
+                ('Up to date', AppColors.success),
+                ('Expired', AppColors.warning),
+                ('Not cached', AppColors.muted),
+              ])
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle, size: 8, color: color),
+                    const SizedBox(width: 6),
+                    Text(label, style: _Type.secondary),
+                  ],
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
 /// Shared type voices for the settings page: one item title, one
 /// secondary line, one mono status readout. Every section uses these so
 /// the page reads as one surface instead of a mix of sizes.
@@ -718,14 +618,13 @@ abstract final class _Type {
   );
 }
 
-/// One flat settings group: title, then content. Hairlines between
-/// groups come from [_SectionDivider]. Actions live inside the content
-/// they act on, never in the header.
+/// Shared section heading, optional action, and content.
 class _Section extends StatelessWidget {
   final String title;
-  final Widget child;
+  final Widget? child;
+  final Widget? action;
 
-  const _Section({required this.title, required this.child});
+  const _Section({required this.title, this.child, this.action});
 
   @override
   Widget build(BuildContext context) {
@@ -735,14 +634,35 @@ class _Section extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: AppText.microLabel.copyWith(letterSpacing: 1.1),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: AppText.microLabel.copyWith(letterSpacing: 1.1),
+                ),
+              ),
+              if (action case final button?)
+                TextButtonTheme(
+                  data: TextButtonThemeData(
+                    style:
+                        (Theme.of(context).textButtonTheme.style ??
+                                const ButtonStyle())
+                            .copyWith(
+                              padding: const WidgetStatePropertyAll(
+                                EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              minimumSize: const WidgetStatePropertyAll(
+                                Size(0, 30),
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                  ),
+                  child: button,
+                ),
+            ],
           ),
-          const SizedBox(height: 12),
-          child,
+          if (child != null) ...[const SizedBox(height: 8), child!],
         ],
       ),
     );
@@ -759,60 +679,7 @@ class _SectionDivider extends StatelessWidget {
   }
 }
 
-/// Session-only banner: destructive hairline, never a card, so the one
-/// action on the screen cannot be mistaken for a persisted setting.
-class _ClearStrip extends StatelessWidget {
-  final bool canClear;
-  final VoidCallback onClear;
-
-  const _ClearStrip({required this.canClear, required this.onClear});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppColors.dangerSoft.withValues(alpha: 0.4),
-        borderRadius: BorderRadius.circular(AppDimens.radiusSmall),
-        border: Border.all(
-          color: AppColors.destructive.withValues(alpha: 0.45),
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.delete_outline, size: 18, color: AppColors.destructive),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Packet buffer', style: _Type.itemTitle),
-                Text(
-                  'Clears the in-memory buffer of packets, maxima, trends. Does not affect recordings.',
-                  style: _Type.secondary,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          FilledButton(
-            onPressed: canClear ? onClear : null,
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.destructive,
-              minimumSize: const Size(0, 32),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-            ),
-            child: const Text('Clear'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Small icon action inside an [OptionRow]'s trailing slot.
+/// Small action for a launch-site row.
 class _RowAction extends StatelessWidget {
   final String tooltip;
   final IconData icon;

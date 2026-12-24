@@ -128,7 +128,11 @@ Future<DecodedFlight> decodeRecordingFrames(String path) async {
   if (connector == null) {
     return const DecodedFlight([]);
   }
-  return _decodeFlight(connector, await readRecordingChunks(path));
+  return _decodeFlight(
+    connector,
+    await readRecordingChunks(path),
+    header?.launchRef,
+  );
 }
 
 /// [decodeRecordingFrames] for a bundled recording held in memory.
@@ -137,12 +141,13 @@ Future<DecodedFlight> decodeRecordingFramesFromBytes(Uint8List bytes) async {
   if (data == null) return const DecodedFlight([]);
   final connector = connectorById(data.header.connectorId);
   if (connector == null) return const DecodedFlight([]);
-  return _decodeFlight(connector, data.chunks);
+  return _decodeFlight(connector, data.chunks, data.header.launchRef);
 }
 
 DecodedFlight _decodeFlight(
   TelemetryConnector connector,
   List<RecordingChunk> chunks,
+  LaunchRef? launch,
 ) {
   if (chunks.isEmpty) return const DecodedFlight([]);
   final parser = connector.createParser();
@@ -153,6 +158,7 @@ DecodedFlight _decodeFlight(
       parser,
       chunk.payload,
       timestampMs: chunk.tsMs,
+      launch: launch,
     )) {
       final frame = primary.project(packet);
       if (frame != null) frames.add(frame);

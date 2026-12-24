@@ -34,8 +34,8 @@ Verify downloads with `SHA256SUMS.txt` in the release.
 
 ## Quick start / how to use
 
-1. **Connect** — pick a port in the top bar and hit **Connect**. Use `MOCK` for the simulator (`MOCK-BQ` is the same flight but cuts out for ~5 s every ~15 s to test link-loss behavior; `MOCK-DC` randomly refuses opens, drops the link, and NAKs uplinks to test failure toasts; `Brno` is a static pad at 49.22892339, 16.58285375 — pair it with the Brno connector for Up/Down/East/West 1 m nudge commands that move the reported position for testing downstream software), or the rocket's serial port for real hardware.
-2. **Set a launch site** — open Settings → LAUNCH SITE and pick a saved site (or save the rocket's current GPS as one). Recording stays disabled until a site is set, and the site locks while recording.
+1. **Set up the flight** — choose **Configure flight** in the port control, then select a connector and a saved launch site. Choose **Save config** to open the port picker. Manage launch sites and reopen flight config in Settings.
+2. **Connect** — open the top-bar port picker and choose a port from the fresh scan. Use `MOCK` for the debug simulator or select the rocket's serial port. After a cable drop, choose the new port to continue the same flight and recording.
 3. **Arrange the dashboard** — toggle **Edit layout** to drag dividers, swap tiles by dragging them onto each other, double-click a divider to flip horizontal/vertical, or use Add-tile / per-tile split. Tabs (`Ctrl+1..9`) are separate workspaces.
 4. **Record** — hit **Record** in the top bar during a live session. Files land in `Documents/TryCatch/recordings/`.
 5. **Replay** — open the Recordings screen, pick a flight (stat grid + 3D previews), hit play. Use the playback bar for seek/stepping (packet, ±1 s, event with start/end stops)/speed/loop, Space for pause/play, **Back to live** to exit. Keys: Space/K play, `,`/`.` frame, J/L 1 s, Ctrl+J/L event.
@@ -44,6 +44,7 @@ Verify downloads with `SHA256SUMS.txt` in the release.
 
 Tips:
 
+- In debug builds, `MOCK-BQ` simulates periodic signal loss. `MOCK-DC` can refuse opens, drop the link, and fail uplinks. Pair the `Brno` port with the Brno connector to test 1 m position nudge commands from its static pad.
 - Charts show a 60 s rolling window live, the whole flight on replay.
 - Map/3D tiles are immersive — use the tool buttons for follow, satellite, zoom, and camera mode.
 - Dark mode, offline-map preload, and saved sites live in Settings.

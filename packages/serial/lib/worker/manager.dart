@@ -231,6 +231,28 @@ class SerialWorker {
     port.send(command);
   }
 
+  Future<SerialWorkerStatus> request(SerialCommand command) async =>
+      (await _request(command)).status;
+
+  Future<List<String>> scanPorts() async =>
+      (await _request(const ListPortsCommand())).ports ?? const [];
+
+  Future<SerialReply> _request(SerialCommand command) async {
+    await ready;
+    final port = _commandPort;
+    if (_disposed || _failed || _shuttingDown || port == null) {
+      throw StateError('Serial worker is unavailable.');
+    }
+    final reply = ReceivePort();
+    try {
+      port.send(SerialRequest(command, reply.sendPort));
+      return await reply.first.timeout(const Duration(seconds: 10))
+          as SerialReply;
+    } finally {
+      reply.close();
+    }
+  }
+
   /// Flushes the recording before releasing worker resources.
   Future<void> shutdown() => _shutdownFuture ??= _shutdownGracefully();
 

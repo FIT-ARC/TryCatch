@@ -38,6 +38,7 @@ List<ChannelBin> buildChannelProfile(
   List<RecordingChunk> chunks, {
   int binMs = 500,
   TelemetryConnector? connector,
+  LaunchRef? launch,
   void Function(List<TelemetryFrame>)? onFrames,
   void Function(List<MissionPacket>)? onPackets,
 }) {
@@ -88,6 +89,7 @@ List<ChannelBin> buildChannelProfile(
       parser,
       chunk.payload,
       timestampMs: chunk.tsMs,
+      launch: launch,
     );
     onPackets?.call(receptions);
     onFrames?.call([for (final packet in receptions) ?primary.project(packet)]);

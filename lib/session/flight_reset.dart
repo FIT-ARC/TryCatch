@@ -6,9 +6,7 @@ import '../state/replay_controller.dart';
 import '../state/telemetry_provider.dart';
 import '../state/telemetry_store.dart';
 
-/// Single owner of "Clear buffers". Order: replay first (restores live
-/// connector), then telemetry, commands, channel. Toasts excluded (feedback,
-/// not flight). Blocked during active replay by callers.
+/// Clears flight buffers in replay, telemetry, mission, command and channel order.
 abstract final class FlightReset {
   static void clearFlight(WidgetRef ref) {
     ref.read(replayProvider.notifier).clear();

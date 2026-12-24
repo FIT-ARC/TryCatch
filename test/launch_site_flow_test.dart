@@ -11,19 +11,19 @@ import 'package:trycatch/state/launch_site_store.dart';
 import 'package:trycatch/state/telemetry_provider.dart';
 import 'package:trycatch/state/toast_store.dart';
 import 'package:trycatch/ui/screens/settings_screen.dart';
+import 'package:trycatch/ui/components/serial_controls.dart';
 
 Map<String, dynamic> _site(String name) => {
-      'name': name,
-      'latitude': 50.0,
-      'longitude': 14.0,
-      'altitudeMsl': 300.0,
-    };
+  'name': name,
+  'latitude': 50.0,
+  'longitude': 14.0,
+  'altitudeMsl': 300.0,
+};
 
 /// Fail-fast HTTP: tile precaching resolves without touching the network.
 class _OfflineHttpOverrides extends HttpOverrides {
   @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      _FailingHttpClient();
+  HttpClient createHttpClient(SecurityContext? context) => _FailingHttpClient();
 }
 
 class _FailingHttpClient implements HttpClient {
@@ -35,8 +35,7 @@ class _FailingHttpClient implements HttpClient {
       Future.error(const SocketException('offline test'));
 
   @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      super.noSuchMethod(invocation);
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 Future<LaunchSiteState> _loadWithPrefs(Map<String, dynamic> stored) async {
@@ -53,18 +52,23 @@ Future<LaunchSiteState> _loadWithPrefs(Map<String, dynamic> stored) async {
 
 void main() {
   group('LaunchSiteStore dev mock pads', () {
-    test('fresh launch shows the mock pads selected (in memory only)', () async {
-      SharedPreferences.setMockInitialValues({});
-      final container = ProviderContainer();
-      try {
-        final state = await container.read(launchSiteProvider.future);
-        expect(state.presets.map((p) => p.name).toList(),
-            ['Brno Pad', 'MOCK Pad']);
-        expect(state.selected?.name, 'MOCK Pad');
-      } finally {
-        container.dispose();
-      }
-    });
+    test(
+      'fresh launch shows the mock pads selected (in memory only)',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final container = ProviderContainer();
+        try {
+          final state = await container.read(launchSiteProvider.future);
+          expect(state.presets.map((p) => p.name).toList(), [
+            'Brno Pad',
+            'MOCK Pad',
+          ]);
+          expect(state.selected?.name, 'MOCK Pad');
+        } finally {
+          container.dispose();
+        }
+      },
+    );
 
     test('stored presets gain the mock pads in memory', () async {
       final state = await _loadWithPrefs({
@@ -72,10 +76,11 @@ void main() {
         'presets': [_site('Home')],
       });
       expect(state.selected?.name, 'Idk');
-      expect(
-        state.presets.map((p) => p.name).toList(),
-        ['Brno Pad', 'Home', 'MOCK Pad'],
-      );
+      expect(state.presets.map((p) => p.name).toList(), [
+        'Brno Pad',
+        'Home',
+        'MOCK Pad',
+      ]);
     });
 
     test('mock pads are never written to disk', () async {
@@ -90,25 +95,31 @@ void main() {
         await container.read(launchSiteProvider.future);
         await container
             .read(launchSiteProvider.notifier)
-            .savePreset(LaunchSite(
-              name: 'Field',
-              latitude: 51.0,
-              longitude: 15.0,
-              altitudeMsl: 300,
-            ));
+            .savePreset(
+              LaunchSite(
+                name: 'Field',
+                latitude: 51.0,
+                longitude: 15.0,
+                altitudeMsl: 300,
+              ),
+            );
         final prefs = await SharedPreferences.getInstance();
-        final disk = jsonDecode(prefs.getString(PrefsKeys.launchSites)!)
-            as Map<String, dynamic>;
+        final disk = jsonDecode(
+          prefs.getString(PrefsKeys.launchSites)!,
+        ) as Map<String, dynamic>;
         expect(
-          (disk['presets'] as List)
-              .map((e) => (e as Map<String, dynamic>)['name']),
+          (disk['presets'] as List).map(
+            (e) => (e as Map<String, dynamic>)['name'],
+          ),
           ['Field', 'Home'],
         );
         final state = container.read(launchSiteProvider).value!;
-        expect(
-          state.presets.map((p) => p.name).toList(),
-          ['Brno Pad', 'Field', 'Home', 'MOCK Pad'],
-        );
+        expect(state.presets.map((p) => p.name).toList(), [
+          'Brno Pad',
+          'Field',
+          'Home',
+          'MOCK Pad',
+        ]);
       } finally {
         container.dispose();
       }
@@ -127,11 +138,15 @@ void main() {
         await container
             .read(launchSiteProvider.notifier)
             .deletePreset('MOCK Pad');
-        await container.read(launchSiteProvider.notifier).deletePreset('Brno Pad');
+        await container
+            .read(launchSiteProvider.notifier)
+            .deletePreset('Brno Pad');
         var state = container.read(launchSiteProvider).value!;
         expect(state.presets.map((p) => p.name), contains('MOCK Pad'));
         expect(state.presets.map((p) => p.name), contains('Brno Pad'));
-        await container.read(launchSiteProvider.notifier).savePreset(
+        await container
+            .read(launchSiteProvider.notifier)
+            .savePreset(
               const LaunchSite(
                 name: 'MOCK Pad',
                 latitude: 0,
@@ -139,7 +154,9 @@ void main() {
                 altitudeMsl: 0,
               ),
             );
-        await container.read(launchSiteProvider.notifier).savePreset(
+        await container
+            .read(launchSiteProvider.notifier)
+            .savePreset(
               const LaunchSite(
                 name: 'Brno Pad',
                 latitude: 0,
@@ -188,10 +205,11 @@ void main() {
         'presets': [_site('Home')],
       });
       expect(state.selected?.name, 'Idk');
-      expect(
-        state.presets.map((p) => p.name).toList(),
-        ['Brno Pad', 'Home', 'MOCK Pad'],
-      );
+      expect(state.presets.map((p) => p.name).toList(), [
+        'Brno Pad',
+        'Home',
+        'MOCK Pad',
+      ]);
     });
 
     test('null selection loads as-is (invariant enforced on write)', () async {
@@ -200,10 +218,12 @@ void main() {
         'presets': [_site('Alpha'), _site('Beta')],
       });
       expect(state.selected, isNull);
-      expect(
-        state.presets.map((p) => p.name).toList(),
-        ['Alpha', 'Beta', 'Brno Pad', 'MOCK Pad'],
-      );
+      expect(state.presets.map((p) => p.name).toList(), [
+        'Alpha',
+        'Beta',
+        'Brno Pad',
+        'MOCK Pad',
+      ]);
     });
 
     test('duplicates load as-is (savePreset dedupes on write)', () async {
@@ -216,13 +236,12 @@ void main() {
     });
 
     test('empty disk still shows the dev mock pads', () async {
-      final state = await _loadWithPrefs({
-        'selected': null,
-        'presets': [],
-      });
+      final state = await _loadWithPrefs({'selected': null, 'presets': []});
       expect(state.selected, isNull);
-      expect(state.presets.map((p) => p.name).toList(),
-          ['Brno Pad', 'MOCK Pad']);
+      expect(state.presets.map((p) => p.name).toList(), [
+        'Brno Pad',
+        'MOCK Pad',
+      ]);
     });
 
     test('deleting the last real preset falls back to a mock pad', () async {
@@ -235,12 +254,12 @@ void main() {
       final container = ProviderContainer();
       try {
         await container.read(launchSiteProvider.future);
-        await container
-            .read(launchSiteProvider.notifier)
-            .deletePreset('Solo');
+        await container.read(launchSiteProvider.notifier).deletePreset('Solo');
         final state = container.read(launchSiteProvider).value!;
-        expect(state.presets.map((p) => p.name).toList(),
-            ['Brno Pad', 'MOCK Pad']);
+        expect(state.presets.map((p) => p.name).toList(), [
+          'Brno Pad',
+          'MOCK Pad',
+        ]);
         expect(state.selected?.name, 'Brno Pad');
       } finally {
         container.dispose();
@@ -257,14 +276,13 @@ void main() {
       final container = ProviderContainer();
       try {
         await container.read(launchSiteProvider.future);
-        await container
-            .read(launchSiteProvider.notifier)
-            .deletePreset('Beta');
+        await container.read(launchSiteProvider.notifier).deletePreset('Beta');
         final state = container.read(launchSiteProvider).value!;
-        expect(
-          state.presets.map((p) => p.name).toList(),
-          ['Alpha', 'Brno Pad', 'MOCK Pad'],
-        );
+        expect(state.presets.map((p) => p.name).toList(), [
+          'Alpha',
+          'Brno Pad',
+          'MOCK Pad',
+        ]);
         expect(state.selected?.name, 'Alpha');
       } finally {
         container.dispose();
@@ -273,8 +291,49 @@ void main() {
   });
 
   group('SettingsScreen', () {
-    // Launch-site editing moved to the top-bar dialog; settings keeps
-    // offline maps + appearance. A stray selection must still load cleanly.
+    testWidgets('port control opens flight config directly', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PrefsKeys.launchSites: jsonEncode({'selected': null, 'presets': []}),
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: const Scaffold(body: SerialControls()),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Configure flight'));
+      await tester.pumpAndSettle();
+      expect(find.text('Flight config'), findsOneWidget);
+      expect(find.text('Connector'), findsOneWidget);
+      expect(find.text('Launch site'), findsOneWidget);
+      expect(find.byType(SettingsScreen), findsNothing);
+      expect(find.text('Add'), findsNothing);
+      final launchSite = find.widgetWithText(RadioListTile<String>, 'MOCK Pad');
+      await tester.ensureVisible(launchSite);
+      await tester.tap(launchSite);
+      await tester.pump();
+      expect(tester.widget<RadioListTile<String>>(launchSite).selected, isTrue);
+      final label = find.descendant(
+        of: launchSite,
+        matching: find.text('MOCK Pad'),
+      );
+      final labelContext = tester.element(label);
+      expect(
+        tester.widget<Text>(label).style?.color,
+        Theme.of(labelContext).colorScheme.onSurface,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Save config'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+    });
+
     testWidgets('stray selection loads without throwing', (tester) async {
       SharedPreferences.setMockInitialValues({
         PrefsKeys.launchSites: jsonEncode({
@@ -284,139 +343,65 @@ void main() {
       });
       await tester.pumpWidget(
         const ProviderScope(
-          child: MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
-          ),
+          child: MaterialApp(home: Scaffold(body: SettingsScreen())),
         ),
       );
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(find.text('LAUNCH SITE'), findsOneWidget);
+      expect(find.text('LAUNCH SITES'), findsOneWidget);
       expect(find.text('OFFLINE MAPS'), findsOneWidget);
+      expect(find.text('Unchecked'), findsWidgets);
+      final check = find.widgetWithText(TextButton, 'Check');
+      expect(check, findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.ensureVisible(check);
+      await tester.tap(check);
+      await tester.pump();
+      expect(check, findsNothing);
     });
 
-    testWidgets('connector picker locks while connected', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            serialStatusProvider.overrideWith(
-              (ref) => Stream.value(const SerialWorkerStatus(
-                isConnected: true,
-                connectedPort: 'MOCK',
-              )),
-            ),
-          ],
-          child: const MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
+    testWidgets(
+      'settings opens flight config and confirms changes during recording',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              serialStatusProvider.overrideWith(
+                (ref) => Stream.value(
+                  const SerialWorkerStatus(
+                    isRecording: true,
+                    launch: LaunchRef(
+                      latitude: 50,
+                      longitude: 14,
+                      mslM: 300,
+                      name: 'MOCK Pad',
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
           ),
-        ),
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      expect(
-        find.text('Cannot be changed while connected to a port.'),
-        findsOneWidget,
-      );
-      final absorbers = tester.widgetList<AbsorbPointer>(
-        find.byWidgetPredicate(
-            (w) => w is AbsorbPointer && w.absorbing),
-      );
-      expect(absorbers, isNotEmpty);
-    });
+        );
+        await tester.pump();
+        expect(find.text('Connector'), findsNothing);
+        final edit = find.text('Edit flight config');
+        await tester.ensureVisible(edit);
+        await tester.tap(edit);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        expect(find.text('Connector'), findsOneWidget);
+        await tester.tap(find.text('Save config'));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        expect(find.text('Change flight config?'), findsOneWidget);
+      },
+    );
 
-    testWidgets('connector picker locks while recording', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            serialStatusProvider.overrideWith(
-              (ref) => Stream.value(const SerialWorkerStatus(
-                isConnected: true,
-                connectedPort: 'MOCK',
-                isRecording: true,
-              )),
-            ),
-          ],
-          child: const MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      // Both the launch-site and the connector section lock while
-      // recording.
-      expect(
-        find.text('Cannot be changed while recording.'),
-        findsNWidgets(2),
-      );
-    });
-    testWidgets('launch site card selects inline with add action',
-        (tester) async {
-      SharedPreferences.setMockInitialValues({
-        PrefsKeys.launchSites: jsonEncode({
-          'selected': _site('Home'),
-          'presets': [_site('Home')],
-        }),
-      });
-      await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      expect(find.text('LAUNCH SITE'), findsOneWidget);
-      // The detail shows the saved site inline.
-      expect(find.text('Home'), findsWidgets);
-      expect(find.text('Add'), findsOneWidget);
-      // Per-row management: share copies, edit and delete manage.
-      // (The session strip above uses its own delete glyph, so scope to
-      // the row's tooltip.)
-      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
-      expect(find.byTooltip('Remove site'), findsOneWidget);
-    });
-
-    testWidgets('launch site change locks while recording', (tester) async {
-      SharedPreferences.setMockInitialValues({
-        PrefsKeys.launchSites: jsonEncode({
-          'selected': _site('Home'),
-          'presets': [_site('Home')],
-        }),
-      });
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            serialStatusProvider.overrideWith(
-              (ref) => Stream.value(const SerialWorkerStatus(
-                isRecording: true,
-              )),
-            ),
-          ],
-          child: const MaterialApp(
-            home: Scaffold(body: SettingsScreen()),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      // Both the launch-site and the connector section lock while
-      // recording.
-      expect(
-        find.text('Cannot be changed while recording.'),
-        findsNWidgets(2),
-      );
-      final addButton =
-          find.widgetWithText(TextButton, 'Add');
-      expect(addButton, findsOneWidget);
-      expect(tester.widget<TextButton>(addButton).onPressed, isNull);
-    });
-
-    testWidgets('row delete offers undo that restores the preset',
-        (tester) async {
+    testWidgets('row delete offers undo that restores the preset', (
+      tester,
+    ) async {
       SharedPreferences.setMockInitialValues({
         PrefsKeys.launchSites: jsonEncode({
           'selected': _site('Home'),
@@ -455,46 +440,6 @@ void main() {
       expect(state.selected?.name, 'Home');
     });
 
-    testWidgets('selecting a connector moves no row heights',
-        (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      await tester.pumpWidget(
-        ProviderScope(
-          child: MaterialApp(
-            theme: ThemeData(splashFactory: InkSplash.splashFactory),
-            home: const Scaffold(body: SettingsScreen()),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-
-      // The connector section sits below the fold: bring it into view
-      // before measuring.
-      await tester.ensureVisible(find.text('Rocket v1'));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-
-      List<double> rowHeights() => [
-            for (final c in tester.widgetList<Container>(
-              find.byWidgetPredicate((w) =>
-                  w is Container &&
-                  w.decoration is BoxDecoration &&
-                  (w.decoration as BoxDecoration).border is Border),
-            ))
-              tester.getSize(find.byWidget(c)).height,
-          ];
-
-      final before = rowHeights();
-      expect(before, isNotEmpty);
-      // MOCK is selected by default in debug; pick another option.
-      await tester.tap(find.text('Rocket v1'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(tester.takeException(), isNull);
-      expect(rowHeights(), before);
-    });
-
     testWidgets('add dialog has one close path and validates', (tester) async {
       SharedPreferences.setMockInitialValues({
         PrefsKeys.launchSites: jsonEncode({
@@ -512,6 +457,7 @@ void main() {
       );
       await tester.pump();
 
+      await tester.ensureVisible(find.text('Add'));
       await tester.tap(find.text('Add'));
       await tester.pump();
       expect(find.text('Add site'), findsOneWidget);
@@ -530,8 +476,7 @@ void main() {
       expect(find.text('Add site'), findsNothing);
     });
 
-    testWidgets('import dialog saves a pasted share string',
-        (tester) async {
+    testWidgets('import dialog saves a pasted share string', (tester) async {
       SharedPreferences.setMockInitialValues({
         PrefsKeys.launchSites: jsonEncode({
           'selected': _site('Home'),
@@ -552,6 +497,7 @@ void main() {
       await container.read(launchSiteProvider.future);
       await tester.pump();
 
+      await tester.ensureVisible(find.text('Import'));
       await tester.tap(find.text('Import'));
       await tester.pump();
       expect(find.text('Import site'), findsOneWidget);
@@ -562,16 +508,19 @@ void main() {
         altitudeMsl: 300,
       );
       await tester.enterText(
-          find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.byType(TextField),
-          ),
-          shared.toShareString());
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        shared.toShareString(),
+      );
       await tester.tap(find.text('Import').last);
       await tester.pump();
       final state = container.read(launchSiteProvider).value!;
-      expect(state.presets.map((p) => p.name),
-          containsAll(['Home', 'Shared Pad']));
+      expect(
+        state.presets.map((p) => p.name),
+        containsAll(['Home', 'Shared Pad']),
+      );
       expect(state.selected?.name, 'Shared Pad');
       expect(find.text('Import site'), findsNothing);
     });
@@ -599,6 +548,7 @@ void main() {
       await container.read(launchSiteProvider.future);
       await tester.pump();
 
+      await tester.ensureVisible(find.text('Add'));
       await tester.tap(find.text('Add'));
       await tester.pump();
       final fields = find.descendant(
@@ -612,8 +562,7 @@ void main() {
       await tester.tap(find.text('Save'));
       await tester.pump();
       final state = container.read(launchSiteProvider).value!;
-      expect(
-          state.presets.map((p) => p.name), containsAll(['Home', 'Field']));
+      expect(state.presets.map((p) => p.name), containsAll(['Home', 'Field']));
       expect(state.selected?.name, 'Field');
       expect(find.text('Add site'), findsNothing);
     });

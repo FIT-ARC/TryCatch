@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../constants.dart';
@@ -53,17 +54,37 @@ class ConnectCommand extends SerialCommand {
   /// Stable connector id (defaults to the MOCK connector).
   final String connectorId;
 
-  const ConnectCommand(this.port, {this.connectorId = 'mock'});
+  final LaunchRef? launch;
+
+  final bool requiresFlight;
+
+  const ConnectCommand(
+    this.port, {
+    this.connectorId = 'mock',
+    this.launch,
+    this.requiresFlight = false,
+  });
 }
 
-/// Switch the active telemetry connector without touching the connection.
-///
-/// The worker recreates its stream parser, so byte counters restart.
-class SetConnectorCommand extends SerialCommand {
-  /// Stable connector id (unknown ids fall back to the default connector).
+/// Snapshot the connector and launch site before opening a port.
+class EnableFlightCommand extends SerialCommand {
   final String connectorId;
+  final LaunchRef launch;
+  const EnableFlightCommand(this.connectorId, this.launch);
+}
 
-  const SetConnectorCommand(this.connectorId);
+/// Finalize recording, disconnect and release the flight setup.
+class ClearFlightSetupCommand extends SerialCommand {
+  const ClearFlightSetupCommand();
+}
+
+typedef SerialReply = ({SerialWorkerStatus status, List<String>? ports});
+
+/// A command with a dedicated reply port for its resulting status.
+class SerialRequest {
+  final SerialCommand command;
+  final SendPort reply;
+  const SerialRequest(this.command, this.reply);
 }
 
 /// Close the active serial port connection.
@@ -115,8 +136,11 @@ class StartRecordingCommand extends SerialCommand {
   /// auto-select the connector the file was recorded with.
   final String connectorId;
 
+  final int? connectionId;
+
   const StartRecordingCommand({
     required this.filePath,
+    this.connectionId,
     required this.launch,
     this.connectorId = 'mock',
   });
@@ -263,6 +287,17 @@ class LaunchRef {
     required this.mslM,
     this.name = '',
   });
+
+  @override
+  bool operator ==(Object other) =>
+      other is LaunchRef &&
+      latitude == other.latitude &&
+      longitude == other.longitude &&
+      mslM == other.mslM &&
+      name == other.name;
+
+  @override
+  int get hashCode => Object.hash(latitude, longitude, mslM, name);
 }
 
 /// Immutable snapshot of the serial worker's operational state.
@@ -275,11 +310,16 @@ class SerialWorkerStatus {
   /// Stable id of the connector currently parsing the bytestream.
   final String connectorId;
 
+  final LaunchRef? launch;
+  final int connectionId;
+
   const SerialWorkerStatus({
     this.isConnected = false,
     this.connectedPort,
     this.isRecording = false,
     this.recordingPath,
+    this.launch,
+    this.connectionId = 0,
     this.connectorId = 'mock',
   });
 
@@ -291,6 +331,8 @@ class SerialWorkerStatus {
     bool? isRecording,
     Object? recordingPath = _absent,
     String? connectorId,
+    Object? launch = _absent,
+    int? connectionId,
   }) {
     return SerialWorkerStatus(
       isConnected: isConnected ?? this.isConnected,
@@ -302,6 +344,8 @@ class SerialWorkerStatus {
           ? this.recordingPath
           : recordingPath as String?,
       connectorId: connectorId ?? this.connectorId,
+      launch: identical(launch, _absent) ? this.launch : launch as LaunchRef?,
+      connectionId: connectionId ?? this.connectionId,
     );
   }
 }

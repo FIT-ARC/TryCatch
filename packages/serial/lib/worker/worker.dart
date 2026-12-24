@@ -134,29 +134,23 @@ void workerMain(SendPort mainSendPort) async {
     mainSendPort.send(LinkStatsEvent(snap));
   }
 
-  /// Switches the active connector, recreating the stream parser.
-  ///
-  /// Unknown ids fall back to the default connector. The status update
-  /// notifies the UI so it can re-resolve states/commands/capabilities.
-  void useConnector(String connectorId) {
-    connector = connectorById(connectorId) ?? mockConnector;
+  void resetDecoder(TelemetryConnector next) {
+    connector = next;
     parser = connector.createParser();
     primary = PrimaryVehicleProjection(connector.mission.vehicles.first.id);
     lastStatsEmitMs = 0;
-    pushStatus(status.copyWith(connectorId: connector.id));
   }
 
   /// Central teardown for every unexpected link loss path (stream error,
   /// stream done, watchdog, failed transmit on a dead handle).
   ///
-  /// Cancels the byte forwarder, drops the native handle, resets framing
-  /// state, flips the UI status to disconnected (so the port picker
+  /// Cancels the byte forwarder, drops the native handle, and flips status
+  /// to disconnected (so the port picker
   /// unlocks) and surfaces one [ErrorEvent] for the toast bridge.
   void markDisconnected(String reason) {
     byteSubscription?.cancel();
     byteSubscription = null;
     service.disconnect();
-    parser.reset();
     // Only notify when the UI still thinks we are up: user-initiated
     // disconnects already pushed their own status update.
     if (status.isConnected) {
@@ -198,7 +192,6 @@ void workerMain(SendPort mainSendPort) async {
           byteSubscription?.cancel();
           byteSubscription = null;
           service.disconnect();
-          parser.reset();
           pushStatus(status.copyWith(isConnected: false, connectedPort: null));
           emitStats(force: true);
         }
@@ -247,7 +240,11 @@ void workerMain(SendPort mainSendPort) async {
         }
 
         // 2. Decode valid telemetry frames and forward them to the UI isolate
-        for (final packet in connector.decodePackets(parser, chunk)) {
+        for (final packet in connector.decodePackets(
+          parser,
+          chunk,
+          launch: status.launch,
+        )) {
           mainSendPort.send(MissionPacketEvent(packet));
           final frame = primary.project(packet);
           if (frame != null) mainSendPort.send(PacketReceivedEvent(frame));
@@ -279,170 +276,253 @@ void workerMain(SendPort mainSendPort) async {
   // Dart's event loop handles this command loop and the serial byte stream
   // concurrently without thread contention or manual mutex locking.
   await for (final message in commandPort) {
-    if (message is! SerialCommand) continue;
+    final request = message is SerialRequest ? message : null;
+    final command = request?.command ?? message;
+    if (command is! SerialCommand) continue;
     // Any command proves the main isolate is alive — renew the lease.
     lastSignalMs = DateTime.now().millisecondsSinceEpoch;
 
-    switch (message) {
-      case ConnectCommand(:final port, :final connectorId):
-        byteSubscription?.cancel();
-        byteSubscription = null;
-        service.disconnect();
-        useConnector(connectorId);
+    List<String>? scannedPorts;
+    try {
+      switch (command) {
+        case ConnectCommand(
+          :final port,
+          :final connectorId,
+          :final launch,
+          :final requiresFlight,
+        ):
+          if (requiresFlight && status.launch == null) {
+            mainSendPort.send(
+              ErrorEvent(
+                'Flight setup is unlocked — enable the flight and retry',
+              ),
+            );
+            continue;
+          }
+          final locked = status.launch != null || recorder.isRecording;
+          final nextConnector = locked ? connector : connectorById(connectorId);
+          if (nextConnector == null ||
+              (locked && connector.id != connectorId)) {
+            mainSendPort.send(
+              ErrorEvent(
+                'Flight setup is locked — reconnect using the active mission',
+              ),
+            );
+            continue;
+          }
+          byteSubscription?.cancel();
+          byteSubscription = null;
+          service.disconnect();
 
-        // Connect using centralized SerialHardwareConfig settings.
-        // service.connect() returns false on failure but native FFI calls
-        // can also throw per-platform (permissions on Linux/macOS,
-        // missing driver on Windows) — either way the UI must hear about
-        // it instead of sitting on a dead picker.
-        bool ok = false;
-        String? failure;
-        try {
-          ok = service.connect(port);
-        } catch (e) {
-          ok = false;
-          failure = e.toString();
-        }
+          // Connect using centralized SerialHardwareConfig settings.
+          // service.connect() returns false on failure but native FFI calls
+          // can also throw per-platform (permissions on Linux/macOS,
+          // missing driver on Windows) — either way the UI must hear about
+          // it instead of sitting on a dead picker.
+          bool ok = false;
+          String? failure;
+          try {
+            ok = service.connect(port);
+          } catch (e) {
+            ok = false;
+            failure = e.toString();
+          }
 
-        if (ok) {
-          pushStatus(status.copyWith(isConnected: true, connectedPort: port));
-          lastStatsEmitMs = 0;
-          attachByteStream();
-          emitStats(force: true);
-        } else {
-          pushStatus(status.copyWith(isConnected: false, connectedPort: null));
-          // Port named exactly once: native failures may already name it.
-          const hint =
-              'check the cable, driver and that no other app holds the port';
-          mainSendPort.send(
-            ErrorEvent(
-              failure == null
-                  ? 'Failed to open $port — $hint'
-                  : failure.contains(port)
-                  ? '$failure — $hint'
-                  : 'Failed to open $port — $failure',
-            ),
-          );
-        }
-
-      case DisconnectCommand():
-        byteSubscription?.cancel();
-        byteSubscription = null;
-        service.disconnect();
-        parser.resetStats();
-        primary.clear();
-        pushStatus(status.copyWith(isConnected: false, connectedPort: null));
-        emitStats(force: true);
-
-      case PingCommand():
-        // Heartbeat (see [workerLeaseMs]): the lease was already renewed
-        // above; nothing else to do — deliberately ack-free.
-        break;
-
-      case SetConnectorCommand(:final connectorId):
-        useConnector(connectorId);
-        emitStats(force: true);
-
-      case ListPortsCommand():
-        mainSendPort.send(PortListEvent(safePorts()));
-
-      case SendBytesCommand(:final bytes, :final source):
-        final ok = service.sendBytes(bytes);
-        final now = DateTime.now();
-        // File every attempt (sent or failed) in the recording's command
-        // section and report it to the UI for the live command log.
-        recorder.recordCommand(
-          SentCommand(
-            tsUs: now.microsecondsSinceEpoch,
-            bytes: Uint8List.fromList(bytes),
-            status: ok ? CommandStatus.sent : CommandStatus.failed,
-            source: CommandSource.fromValue(source),
-          ),
-        );
-        mainSendPort.send(
-          CommandResultEvent(
-            bytes: Uint8List.fromList(bytes),
-            timestampMs: now.millisecondsSinceEpoch,
-            ok: ok,
-            source: source,
-          ),
-        );
-        if (!ok) {
-          // A failed transmit on a dead handle means the link is gone even
-          // when packets were still arriving a moment ago (TX stall on a
-          // floating CTS, unplugged adapter, suspended USB). Flip the status
-          // so the UI unlocks the picker instead of staying half-open.
-          if (status.isConnected && !service.isConnected) {
-            final lostPort = status.connectedPort;
+          if (ok) {
+            if (!locked &&
+                (connector.id != nextConnector.id || launch != null)) {
+              resetDecoder(nextConnector);
+            }
+            pushStatus(
+              status.copyWith(
+                isConnected: true,
+                connectedPort: port,
+                launch: status.launch ?? launch,
+                connectionId: status.connectionId + 1,
+                connectorId: connector.id,
+              ),
+            );
+            lastStatsEmitMs = 0;
+            attachByteStream();
+            emitStats(force: true);
+          } else {
             pushStatus(
               status.copyWith(isConnected: false, connectedPort: null),
             );
-            parser.reset();
-            byteSubscription?.cancel();
-            byteSubscription = null;
+            // Port named exactly once: native failures may already name it.
+            const hint =
+                'check the cable, driver and that no other app holds the port';
             mainSendPort.send(
               ErrorEvent(
-                'Port disconnected — failed to send ${bytes.length} byte(s)'
-                '${lostPort == null ? '' : ' ($lostPort)'}',
-              ),
-            );
-            emitStats(force: true);
-          } else {
-            mainSendPort.send(
-              ErrorEvent(
-                status.isConnected
-                    ? 'Send failed (${bytes.length} byte(s)) — link may be down, try reconnecting'
-                    : 'Not connected — failed to send ${bytes.length} byte(s)',
+                failure == null
+                    ? 'Failed to open $port — $hint'
+                    : failure.contains(port)
+                    ? '$failure — $hint'
+                    : 'Failed to open $port — $failure',
               ),
             );
           }
-        }
 
-      case StartRecordingCommand(
-        :final filePath,
-        :final launch,
-        :final connectorId,
-      ):
-        if (recorder.isRecording) {
-          pushStatus(status);
-          continue;
-        }
-        try {
-          await recorder.start(
-            filePath,
-            launch: launch,
-            connectorId: connectorId,
+        case DisconnectCommand():
+          byteSubscription?.cancel();
+          byteSubscription = null;
+          service.disconnect();
+          pushStatus(status.copyWith(isConnected: false, connectedPort: null));
+          emitStats(force: true);
+
+        case PingCommand():
+          // Heartbeat (see [workerLeaseMs]): the lease was already renewed
+          // above; nothing else to do — deliberately ack-free.
+          break;
+
+        case EnableFlightCommand(:final connectorId, :final launch):
+          final selected = connectorById(connectorId);
+          if (selected != null &&
+              status.launch == null &&
+              !status.isConnected &&
+              !recorder.isRecording) {
+            resetDecoder(selected);
+            pushStatus(
+              status.copyWith(connectorId: selected.id, launch: launch),
+            );
+          }
+        case ClearFlightSetupCommand():
+          try {
+            await recorder.stop();
+          } catch (error) {
+            recordingFailed(error);
+            continue;
+          }
+          {
+            await byteSubscription?.cancel();
+            byteSubscription = null;
+            service.disconnect();
+            resetDecoder(connector);
+            pushStatus(
+              status.copyWith(
+                launch: null,
+                isRecording: false,
+                recordingPath: null,
+                isConnected: false,
+                connectedPort: null,
+              ),
+            );
+            emitStats(force: true);
+          }
+        case ListPortsCommand():
+          scannedPorts = safePorts();
+          mainSendPort.send(PortListEvent(scannedPorts));
+
+        case SendBytesCommand(:final bytes, :final source):
+          final ok = service.sendBytes(bytes);
+          final now = DateTime.now();
+          // File every attempt (sent or failed) in the recording's command
+          // section and report it to the UI for the live command log.
+          recorder.recordCommand(
+            SentCommand(
+              tsUs: now.microsecondsSinceEpoch,
+              bytes: Uint8List.fromList(bytes),
+              status: ok ? CommandStatus.sent : CommandStatus.failed,
+              source: CommandSource.fromValue(source),
+            ),
           );
-          pushStatus(
-            status.copyWith(isRecording: true, recordingPath: filePath),
+          mainSendPort.send(
+            CommandResultEvent(
+              bytes: Uint8List.fromList(bytes),
+              timestampMs: now.millisecondsSinceEpoch,
+              ok: ok,
+              source: source,
+            ),
           );
-        } catch (e) {
-          recordingFailed(e);
-        }
+          if (!ok) {
+            // A failed transmit on a dead handle means the link is gone even
+            // when packets were still arriving a moment ago (TX stall on a
+            // floating CTS, unplugged adapter, suspended USB). Flip the status
+            // so the UI unlocks the picker instead of staying half-open.
+            if (status.isConnected && !service.isConnected) {
+              final lostPort = status.connectedPort;
+              pushStatus(
+                status.copyWith(isConnected: false, connectedPort: null),
+              );
+              byteSubscription?.cancel();
+              byteSubscription = null;
+              mainSendPort.send(
+                ErrorEvent(
+                  'Port disconnected — failed to send ${bytes.length} byte(s)'
+                  '${lostPort == null ? '' : ' ($lostPort)'}',
+                ),
+              );
+              emitStats(force: true);
+            } else {
+              mainSendPort.send(
+                ErrorEvent(
+                  status.isConnected
+                      ? 'Send failed (${bytes.length} byte(s)) — link may be down, try reconnecting'
+                      : 'Not connected — failed to send ${bytes.length} byte(s)',
+                ),
+              );
+            }
+          }
 
-      case StopRecordingCommand():
-        try {
-          await recorder.stop();
-          pushStatus(status.copyWith(isRecording: false, recordingPath: null));
-        } catch (e) {
-          recordingFailed(e);
-        }
+        case StartRecordingCommand(
+          :final filePath,
+          :final connectionId,
+          :final launch,
+          :final connectorId,
+        ):
+          if (recorder.isRecording) {
+            pushStatus(status);
+            continue;
+          }
+          if (!status.isConnected ||
+              (connectionId != null && connectionId != status.connectionId) ||
+              connector.id != connectorId) {
+            mainSendPort.send(
+              ErrorEvent('Connection changed — reconnect and retry recording'),
+            );
+            continue;
+          }
+          try {
+            await recorder.start(
+              filePath,
+              launch: status.launch ?? launch,
+              connectorId: connector.id,
+            );
+            pushStatus(
+              status.copyWith(isRecording: true, recordingPath: filePath),
+            );
+          } catch (e) {
+            recordingFailed(e);
+          }
 
-      case ShutdownCommand():
-        await byteSubscription?.cancel();
-        byteSubscription = null;
-        statsTimer?.cancel();
-        statsTimer = null;
-        service.disconnect();
-        String? error;
-        try {
-          await recorder.stop();
-        } catch (e) {
-          error = '$e';
-        }
-        mainSendPort.send(ShutdownCompleteEvent(error: error));
-        commandPort.close();
-        return;
+        case StopRecordingCommand():
+          try {
+            await recorder.stop();
+            pushStatus(
+              status.copyWith(isRecording: false, recordingPath: null),
+            );
+          } catch (e) {
+            recordingFailed(e);
+          }
+
+        case ShutdownCommand():
+          await byteSubscription?.cancel();
+          byteSubscription = null;
+          statsTimer?.cancel();
+          statsTimer = null;
+          service.disconnect();
+          String? error;
+          try {
+            await recorder.stop();
+          } catch (e) {
+            error = '$e';
+          }
+          mainSendPort.send(ShutdownCompleteEvent(error: error));
+          commandPort.close();
+          return;
+      }
+    } finally {
+      request?.reply.send((status: status, ports: scannedPorts));
     }
   }
 }

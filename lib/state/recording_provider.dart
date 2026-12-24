@@ -1,5 +1,3 @@
-import 'connector_provider.dart';
-
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +6,7 @@ import 'package:serial/serial.dart';
 
 import './launch_site_store.dart';
 import './telemetry_provider.dart';
+import './replay_controller.dart';
 
 /// Resolved path to the user's `Documents/TryCatch/recordings/` directory.
 final recordingsDirectoryProvider = FutureProvider<String>((ref) async {
@@ -23,8 +22,9 @@ abstract final class RecordingService {
   static Future<void> startRecording(Ref ref) async {
     final site = ref.read(currentLaunchSiteProvider);
     if (site == null) return;
-    final connectorId =
-        ref.read(activeConnectorIdProvider).value ?? defaultVisibleConnectorId;
+    final worker = ref.read(serialWorkerProvider);
+    final status = worker.currentStatus;
+    if (!status.isConnected) return;
     final now = DateTime.now();
     final timestamp =
         '${now.year}-${_twoDigits(now.month)}-${_twoDigits(now.day)}_'
@@ -34,20 +34,20 @@ abstract final class RecordingService {
     final filePath =
         '$dirPath${Platform.pathSeparator}telemetry_${timestamp}_${now.microsecondsSinceEpoch}.bin';
 
-    ref
-        .read(serialWorkerProvider)
-        .send(
-          StartRecordingCommand(
-            filePath: filePath,
-            launch: LaunchRef(
-              latitude: site.latitude,
-              longitude: site.longitude,
-              mslM: site.altitudeMsl,
-              name: site.name,
-            ),
-            connectorId: connectorId,
-          ),
-        );
+    if (!ref.mounted || ref.read(replayProvider).isActive) return;
+    await worker.request(
+      StartRecordingCommand(
+        filePath: filePath,
+        launch: LaunchRef(
+          latitude: site.latitude,
+          longitude: site.longitude,
+          mslM: site.altitudeMsl,
+          name: site.name,
+        ),
+        connectorId: status.connectorId,
+        connectionId: status.connectionId,
+      ),
+    );
   }
 
   /// Stops the active recording session.

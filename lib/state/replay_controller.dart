@@ -269,10 +269,6 @@ class ReplayController extends SessionStore<ReplayState> {
   Timer? _ticker;
   int _lastTickMs = 0;
 
-  /// Connector id selected before playback started (in-memory override is
-  /// restored on stop so the live choice survives replays).
-  String? _savedConnectorId;
-
   /// Monotonic load generation: each play()/clear() bumps it, and a pending
   /// play() abandons its result when it notices a newer generation. This
   /// closes the stop-during-loading race — the UI disables the close action
@@ -293,11 +289,8 @@ class ReplayController extends SessionStore<ReplayState> {
 
   /// Loads [path], decodes every frame up front and starts playback at 1×.
   ///
-  /// The recording header's connector is auto-selected (in-memory override,
-  /// restored on [stop]) so states/commands/events resolve with the
-  /// recording's own vocabulary. The live link is dropped up front — the
-  /// replay owns the session — and [stop] stays disconnected, so returning
-  /// to live is one tap on Connect.
+  /// The recording header supplies the replay mission and launch reference.
+  /// Opening a playable file releases the live link before playback begins.
   Future<void> play(String path) => _play(path, bundled: false);
 
   /// Loads and plays a read-only bundled asset (`assets/recordings/*.bin`)
@@ -356,22 +349,29 @@ class ReplayController extends SessionStore<ReplayState> {
     _index = 0;
     final frames = loaded.frames;
 
-    // Auto-select the recording's connector for the session (first play
-    // remembers the live choice so clear() can restore it; reloads keep the
-    // already-saved one).
-    _savedConnectorId ??= ref.read(activeConnectorIdProvider).value;
-    await ref
-        .read(activeConnectorIdProvider.notifier)
-        .set(loaded.connector.id, persist: false);
-
-    if (!ref.mounted || generation != _loadGeneration) return;
-
-    _store.setReplaying(true);
-    // Drop the live link so the replay owns the session (no-op when
-    // already offline — which also keeps worker-less tests green).
-    if (ref.read(serialStatusProvider).value?.isConnected ?? false) {
-      ref.read(serialWorkerProvider).send(const DisconnectCommand());
+    final serial = ref.read(serialStatusProvider).value;
+    try {
+      if (serial?.isRecording == true) {
+        await ref
+            .read(serialWorkerProvider)
+            .request(const StopRecordingCommand());
+      }
+      if (!ref.mounted || generation != _loadGeneration) return;
+      if (serial?.isConnected == true) {
+        await ref.read(serialWorkerProvider).request(const DisconnectCommand());
+      }
+      if (!ref.mounted || generation != _loadGeneration) return;
+    } catch (_) {
+      if (!ref.mounted || generation != _loadGeneration) return;
+      state = ReplayState(
+        filePath: source,
+        errorMsg: 'Could not release the serial link — disconnect and retry.',
+        smoothingEnabled: state.smoothingEnabled,
+        loopEnabled: state.loopEnabled,
+      );
+      return;
     }
+    _store.setReplaying(true);
     final site = launchSiteFromHeader(loaded.header);
     if (generation != _loadGeneration) {
       _store.setReplaying(false);
@@ -729,12 +729,6 @@ class ReplayController extends SessionStore<ReplayState> {
     _frames = const [];
     _index = 0;
     _store.setReplaying(false);
-    // Restore the live connector choice the replay overrode in play().
-    final saved = _savedConnectorId;
-    _savedConnectorId = null;
-    if (saved != null && isKnownConnectorId(saved)) {
-      ref.read(activeConnectorIdProvider.notifier).set(saved, persist: false);
-    }
     state = const ReplayState();
   }
 
