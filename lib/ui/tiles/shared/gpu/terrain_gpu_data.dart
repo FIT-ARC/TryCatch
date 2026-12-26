@@ -305,35 +305,26 @@ TerrainAtlasGpuData buildTerrainAtlasGpuData({
           tier.imageHeight.toDouble(),
         );
     parts.add(
-      buildTerrainGpuData(
-        mesh: tier.mesh,
-        imageWidth: tier.imageWidth,
-        imageHeight: tier.imageHeight,
-        sunDir: sunDir,
-        yOffset: tier.yOffset,
-        uvScale: Offset(band.width / atlasWidth, band.height / atlasHeight),
-        uvOffset: Offset(band.left / atlasWidth, band.top / atlasHeight),
+      _clipCoveredCore(
+        buildTerrainGpuData(
+          mesh: tier.mesh,
+          imageWidth: tier.imageWidth,
+          imageHeight: tier.imageHeight,
+          sunDir: sunDir,
+          yOffset: tier.yOffset,
+          uvScale: Offset(band.width / atlasWidth, band.height / atlasHeight),
+          uvOffset: Offset(band.left / atlasWidth, band.top / atlasHeight),
+        ),
+        tiers
+            .skip(i + 1)
+            .fold(0.0, (radius, finer) => math.max(radius, finer.opaqueRadius)),
       ),
     );
     bandY += tier.imageHeight;
   }
 
   final vertexCount = parts.fold(0, (sum, p) => sum + p.vertexCount);
-  // Fine imagery owns its opaque core. Coarse triangles intersecting the
-  // transition remain as backing for the fine tier's radial feather.
-  final tierIndices = [
-    for (var i = 0; i < parts.length; i++)
-      _withoutCoveredTriangles(
-        parts[i],
-        tiers
-            .skip(i + 1)
-            .fold(0.0, (radius, tier) => math.max(radius, tier.opaqueRadius)),
-      ),
-  ];
-  final indexCount = tierIndices.fold(
-    0,
-    (sum, indices) => sum + indices.length,
-  );
+  final indexCount = parts.fold(0, (sum, part) => sum + part.indices.length);
   final positions = Float32List(vertexCount * 3);
   final normals = Float32List(vertexCount * 3);
   final texCoords = Float32List(vertexCount * 2);
@@ -342,8 +333,8 @@ TerrainAtlasGpuData buildTerrainAtlasGpuData({
 
   var vertexFill = 0;
   var indexFill = 0;
-  for (final (tierIndex, part) in parts.indexed) {
-    final retained = tierIndices[tierIndex];
+  for (final part in parts) {
+    final retained = part.indices;
     final n = part.vertexCount;
     positions.setRange(vertexFill * 3, (vertexFill + n) * 3, part.positions);
     normals.setRange(vertexFill * 3, (vertexFill + n) * 3, part.normals);
@@ -367,22 +358,90 @@ TerrainAtlasGpuData buildTerrainAtlasGpuData({
   );
 }
 
-List<int> _withoutCoveredTriangles(TerrainGpuData tier, double radius) {
-  if (radius <= 0) return tier.indices;
-  final radiusSquared = radius * radius;
-  bool covered(int vertex) {
-    final x = tier.positions[vertex * 3];
-    final z = tier.positions[vertex * 3 + 2];
-    return x * x + z * z < radiusSquared;
+/// Subtract an inscribed polygon from the coarse tier. A large coarse
+/// triangle can cross the pad even when all its vertices are outside it.
+TerrainGpuData _clipCoveredCore(TerrainGpuData tier, double radius) {
+  if (radius <= 0) return tier;
+  final positions = tier.positions.toList();
+  final normals = tier.normals.toList();
+  final texCoords = tier.texCoords.toList();
+  final colors = tier.colors.toList();
+  final indices = <int>[];
+  const sides = 16;
+  final apothem = radius * math.cos(math.pi / sides);
+  final directions = [
+    for (var i = 0; i < sides; i++)
+      Offset(
+        math.cos(i * 2 * math.pi / sides),
+        math.sin(i * 2 * math.pi / sides),
+      ),
+  ];
+
+  int intersection(int a, int b, double fraction) {
+    final index = positions.length ~/ 3;
+    void append(List<double> stream, int stride) {
+      for (var k = 0; k < stride; k++) {
+        final from = stream[a * stride + k];
+        stream.add(from + (stream[b * stride + k] - from) * fraction);
+      }
+    }
+
+    append(positions, 3);
+    append(normals, 3);
+    append(texCoords, 2);
+    append(colors, 4);
+    return index;
   }
 
-  final retained = <int>[];
-  for (var i = 0; i + 2 < tier.indices.length; i += 3) {
-    final a = tier.indices[i];
-    final b = tier.indices[i + 1];
-    final c = tier.indices[i + 2];
-    if (covered(a) && covered(b) && covered(c)) continue;
-    retained.addAll([a, b, c]);
+  for (var i = 0; i < tier.indices.length; i += 3) {
+    final triangle = tier.indices.sublist(i, i + 3);
+    if (triangle.every((vertex) {
+      final x = positions[vertex * 3];
+      final z = positions[vertex * 3 + 2];
+      return x * x + z * z <= apothem * apothem;
+    })) {
+      continue;
+    }
+    double distance(int vertex, Offset normal) =>
+        positions[vertex * 3] * normal.dx +
+        positions[vertex * 3 + 2] * normal.dy -
+        apothem;
+    if (directions.any(
+      (normal) => triangle.every((v) => distance(v, normal) >= 0),
+    )) {
+      indices.addAll(triangle);
+      continue;
+    }
+    var remaining = triangle;
+    for (final normal in directions) {
+      if (remaining.length < 3) break;
+      final inside = <int>[];
+      final outside = <int>[];
+      var a = remaining.last;
+      var da = distance(a, normal);
+      for (final b in remaining) {
+        final db = distance(b, normal);
+        if ((da > 0) != (db > 0)) {
+          final cut = intersection(a, b, da / (da - db));
+          inside.add(cut);
+          outside.add(cut);
+        }
+        (db > 0 ? outside : inside).add(b);
+        a = b;
+        da = db;
+      }
+      for (var j = 1; j + 1 < outside.length; j++) {
+        indices.addAll([outside.first, outside[j], outside[j + 1]]);
+      }
+      remaining = inside;
+    }
   }
-  return retained;
+
+  return TerrainGpuData(
+    positions: Float32List.fromList(positions),
+    normals: Float32List.fromList(normals),
+    texCoords: Float32List.fromList(texCoords),
+    colors: Float32List.fromList(colors),
+    indices: indices,
+  );
 }

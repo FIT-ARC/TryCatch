@@ -83,6 +83,8 @@
   `watch(telemetryStoreProvider)` in new tiles.
 * Charts: use `TimeSeriesChart` for telemetry. Channel-profile rendering
   uses bins and shares axis/touch helpers; rates use `RateSeriesView`.
+* Replay chart ticks reuse recorded bucket extrema and resample the playhead
+  bucket. Dashboard tile repaint boundaries isolate animated content.
 * Dialogs: one `AlertDialog` shape — title, body, `TextButton` Cancel +
   `FilledButton` confirm (destructive confirms use `AppColors.destructive`).
 * Two-click confirm (`control_panel`, `fsm`): use `TwoClickButton` and its
@@ -158,10 +160,15 @@
 * `TelemetryState.history` and channel series are read-only live views;
   mutation stays in their SessionStore. Preserve revision changes on writes.
 * `RecordingRepository` runs at most two bulk decodes off the UI isolate.
-* Terrain mesh and GPU-stream conversion use isolates; textures stay on the
+* Terrain mesh, tier clipping, and GPU-stream conversion use isolates; textures stay on the
   engine, with a bounded atlas and serialized upload. See `docs/3d-rendering.md`.
+* Smoothed replay updates the pose and trail tip at display refresh rate.
+  Keep recorded trail prefixes and their GPU geometry reusable between fixes.
 * Workspace defaults generation lives in `tool/workspace_codegen.dart`;
   the debug UI invokes validated tooling from the repository root.
+* Map and 3D camera surfaces share `CameraGestureDetector` for frame-batched
+  mouse, touch, wheel, and trackpad input. Tile callbacks convert its focal positions and
+  scale to camera movement.
 * Architecture and lifecycle ownership are documented in `docs/architecture.md`.
 * The live bridge owns detached SSE sockets: observe read-side disconnects,
   remove clients idempotently, and destroy every owned socket on shutdown.

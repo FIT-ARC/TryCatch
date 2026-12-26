@@ -26,6 +26,7 @@ class RocketGpuView extends StatefulWidget {
   final bool showParachute;
   final bool satellite;
   final bool showCompass;
+  final double zoom;
 
   const RocketGpuView({
     super.key,
@@ -38,6 +39,7 @@ class RocketGpuView extends StatefulWidget {
     this.showParachute = false,
     this.satellite = false,
     this.showCompass = true,
+    this.zoom = 1.0,
   });
 
   @override
@@ -103,6 +105,12 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
   late final fs.Material _material = fs.PhysicallyBasedMaterial()
     ..metallicFactor = 0.0
     ..roughnessFactor = 0.50;
+
+  @override
+  void dispose() {
+    _engineScene.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -198,9 +206,12 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
       math.sin(elevation),
       math.cos(elevation) * math.cos(azimuth),
     );
+    final zoom = widget.widget.zoom.isFinite
+        ? widget.widget.zoom.clamp(0.25, 4.0)
+        : 1.0;
     final eye =
         vm64.Vector3(framing.target.x, framing.target.y, framing.target.z) +
-        camDir.scaled(framing.distance);
+        camDir.scaled(framing.distance / zoom);
     final target = vm64.Vector3(
       framing.target.x,
       framing.target.y,

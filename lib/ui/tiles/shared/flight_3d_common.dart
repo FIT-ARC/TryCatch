@@ -437,8 +437,8 @@ class OnboardAttitudeSmoother {
 }
 
 /// Onboard gaze spin (degrees) after a horizontal drag [dx]: dragging right
-/// turns the gaze around the nose, wrapped to [0, 360).
-double spinAfterDrag(double spinDeg, double dx) => (spinDeg - dx * 0.4) % 360;
+/// turns the gaze right around the nose, wrapped to [0, 360).
+double spinAfterDrag(double spinDeg, double dx) => (spinDeg + dx * 0.4) % 360;
 
 /// Camera-lens vignette for the onboard view: a hard-edged dark ring hugging
 /// the frame periphery, painted last so it reads as glass in front of the

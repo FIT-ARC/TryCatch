@@ -126,15 +126,18 @@ void main() {
       expect(storeState().latest!.sequence, packetCount - 1);
     });
 
-    test('smoothing flag defaults off, toggles, and survives reload', () async {
-      final controller = await loadAndPark();
-      expect(container.read(replayProvider).smoothingEnabled, isFalse);
-      controller.setSmoothing(true);
-      expect(container.read(replayProvider).smoothingEnabled, isTrue);
-      await controller.play(path);
-      controller.pause();
-      expect(container.read(replayProvider).smoothingEnabled, isTrue);
-    });
+    test(
+      'smoothing defaults on and an explicit opt-out survives reload',
+      () async {
+        final controller = await loadAndPark();
+        expect(container.read(replayProvider).smoothingEnabled, isTrue);
+        controller.setSmoothing(false);
+        expect(container.read(replayProvider).smoothingEnabled, isFalse);
+        await controller.play(path);
+        controller.pause();
+        expect(container.read(replayProvider).smoothingEnabled, isFalse);
+      },
+    );
 
     test(
       'transport toggle flips actual playback and never strands it',

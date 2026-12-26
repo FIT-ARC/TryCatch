@@ -95,9 +95,7 @@ class ReplayState {
 
   /// Display-only smoothing for the 3D views (smoothed trail + stabilized
   /// rotation). The recording bytes and charts are always raw; this only
-  /// affects how the 3D tiles paint. Defaults off so replays show the
-  /// unfiltered sensor picture; toggle it on to resemble the legacy web
-  /// visualizer (which averaged the track).
+  /// affects how the 3D tiles paint. Enabled by default for replay.
   final bool smoothingEnabled;
 
   /// When true, reaching the end of the recording seeks back to the start
@@ -124,7 +122,7 @@ class ReplayState {
     this.channelProfile = const [],
     this.commands = const [],
     this.connectorId = defaultConnectorId,
-    this.smoothingEnabled = false,
+    this.smoothingEnabled = true,
     this.loopEnabled = false,
     this.positionClockMs = 0,
   });

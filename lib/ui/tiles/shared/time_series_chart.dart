@@ -325,7 +325,7 @@ typedef VehicleChartTrack = ({
 typedef _TrackSample = ({int timeMs, int track, double value});
 
 /// Plots recorded samples from several vehicles on one flight clock.
-class VehicleTimeSeriesChart extends ConsumerWidget {
+class VehicleTimeSeriesChart extends ConsumerStatefulWidget {
   final List<VehicleChartTrack> tracks;
   final String unit;
   final bool showLegend;
@@ -338,22 +338,39 @@ class VehicleTimeSeriesChart extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<VehicleTimeSeriesChart> createState() =>
+      _VehicleTimeSeriesChartState();
+}
+
+class _VehicleTimeSeriesChartState
+    extends ConsumerState<VehicleTimeSeriesChart> {
+  late List<_TrackSeries> _series = _buildSeries();
+
+  List<_TrackSeries> _buildSeries() => [
+    for (final (index, track) in widget.tracks.indexed)
+      _TrackSeries(index, track),
+  ];
+
+  @override
+  void didUpdateWidget(VehicleTimeSeriesChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.tracks, widget.tracks)) _series = _buildSeries();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final replay = ref.watch(replayRenderStateProvider);
     final history = ref.watch(
       _vehicleChartHistoryProvider((
-        tracks: tracks,
+        tracks: widget.tracks,
         replaying: replay.isActive,
       )),
     );
     return _TimeSeriesPlot(
       config: TimeSeriesConfig(
-        unit: unit,
-        showLegend: showLegend,
-        series: [
-          for (final (index, track) in tracks.indexed)
-            _TrackSeries(index, track),
-        ],
+        unit: widget.unit,
+        showLegend: widget.showLegend,
+        series: _series,
       ),
       history: history,
       recorded: replay.isActive ? history : null,
@@ -439,6 +456,85 @@ class _TimeSeriesPlot<T> extends ConsumerStatefulWidget {
   ConsumerState<_TimeSeriesPlot<T>> createState() => _TimeSeriesPlotState<T>();
 }
 
+/// Replay buckets are immutable. Only the bucket containing the playhead
+/// needs fresh extrema for its played and future halves.
+class _ReplayChartBuckets<T> {
+  final TimeSeries<T> source;
+  final List<ChartSeries<T>> series;
+  final int bucketMs;
+  final buckets =
+      <
+        int,
+        ({ListTimeSeries<T> raw, List<T> sampled, List<T?> lastBySeries})
+      >{};
+
+  _ReplayChartBuckets(this.source, this.series, this.bucketMs) {
+    final grouped = <int, List<T>>{};
+    for (final sample in source) {
+      grouped.putIfAbsent(bucketOf(sample), () => []).add(sample);
+    }
+    final last = List<T?>.filled(series.length, null);
+    for (final entry in grouped.entries) {
+      final raw = ListTimeSeries(source.timestampOf, entry.value);
+      for (final sample in raw) {
+        for (var i = 0; i < series.length; i++) {
+          if (series[i].hasSample(sample)) last[i] = sample;
+        }
+      }
+      buckets[entry.key] = (
+        raw: raw,
+        sampled: sampleExtremes(raw),
+        lastBySeries: List.of(last),
+      );
+    }
+  }
+
+  int bucketOf(T sample) => source.timestampOf(sample) ~/ bucketMs;
+
+  List<T> sampleExtremes(TimeSeries<T> samples) => decimate(samples, bucketOf, [
+    for (final spec in series) spec.sampledValue,
+  ]);
+
+  (List<T>, List<T>, int) at(int clock) {
+    final played = <T>[];
+    final future = <T>[];
+    List<T?> last = const [];
+    var hasFuture = false;
+    final splitBucket = clock ~/ bucketMs;
+    for (final entry in buckets.entries) {
+      final bucket = entry.value;
+      if (entry.key < splitBucket) {
+        played.addAll(bucket.sampled);
+        last = bucket.lastBySeries;
+      } else if (entry.key > splitBucket) {
+        hasFuture = true;
+        future.addAll(bucket.sampled);
+      } else {
+        final (before, after) = bucket.raw.splitAt(clock);
+        hasFuture = after.isNotEmpty;
+        played.addAll(
+          sampleExtremes(ListTimeSeries(source.timestampOf, before)),
+        );
+        future.addAll(
+          sampleExtremes(ListTimeSeries(source.timestampOf, after)),
+        );
+        final previous = last;
+        last = [
+          for (var i = 0; i < series.length; i++)
+            before.reversed.where(series[i].hasSample).firstOrNull ??
+                (previous.isEmpty ? null : previous[i]),
+        ];
+      }
+    }
+    final carry = !hasFuture
+        ? <T>[]
+        : (last.whereType<T>().toSet().toList()..sort(
+            (a, b) => source.timestampOf(a).compareTo(source.timestampOf(b)),
+          ));
+    return (played, [...carry, ...future], carry.length);
+  }
+}
+
 class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
   static const int _maxPoints = 400;
 
@@ -449,6 +545,7 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
   /// (the list is fixed for the whole replay, so this computes once).
   Iterable<T>? _boundsSource;
   (double, double)? _boundsCache;
+  _ReplayChartBuckets<T>? _replayBuckets;
 
   @override
   void initState() {
@@ -514,42 +611,26 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
     final bucketMs = math.max(1, windowMs ~/ _maxPoints);
     int bucketOf(T sample) => timestampOf(sample) ~/ bucketMs;
     final seriesValues = [for (final s in widget.config.series) s.sampledValue];
-    final playedSamples = <T>[];
-    final futureSamples = <T>[];
-    var carryCount = 0;
+    final List<T> playedSamples;
+    final List<T> futureSamples;
+    final int carryCount;
     if (fullFlight) {
-      final (playedRaw, futureRaw) = recorded.splitAt(nowMs);
-      playedSamples.addAll(
-        decimate(
-          ListTimeSeries(timestampOf, playedRaw),
-          bucketOf,
-          seriesValues,
-        ),
-      );
-      if (futureRaw.isNotEmpty) {
-        final carry = <T>{};
-        for (final spec in widget.config.series) {
-          for (final sample in playedRaw.reversed) {
-            if (spec.hasSample(sample)) {
-              carry.add(sample);
-              break;
-            }
-          }
-        }
-        futureSamples.addAll(
-          carry.toList()
-            ..sort((a, b) => timestampOf(a).compareTo(timestampOf(b))),
+      var cached = _replayBuckets;
+      if (cached == null ||
+          !identical(cached.source, recorded) ||
+          cached.bucketMs != bucketMs ||
+          !identical(cached.series, widget.config.series)) {
+        cached = _replayBuckets = _ReplayChartBuckets(
+          recorded,
+          widget.config.series,
+          bucketMs,
         );
       }
-      carryCount = futureSamples.length;
-      futureSamples.addAll(
-        decimate(
-          ListTimeSeries(timestampOf, futureRaw),
-          bucketOf,
-          seriesValues,
-        ),
-      );
+      (playedSamples, futureSamples, carryCount) = cached.at(nowMs);
     } else {
+      _replayBuckets = null;
+      futureSamples = const [];
+      carryCount = 0;
       final windowed = <T>[];
       final len = history.length;
       for (var i = 0; i < len; i++) {
@@ -558,8 +639,10 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
         if (t < windowStart || t > nowMs) continue;
         windowed.add(frame);
       }
-      playedSamples.addAll(
-        decimate(ListTimeSeries(timestampOf, windowed), bucketOf, seriesValues),
+      playedSamples = decimate(
+        ListTimeSeries(timestampOf, windowed),
+        bucketOf,
+        seriesValues,
       );
     }
     final samples = fullFlight

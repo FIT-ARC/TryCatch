@@ -7,6 +7,7 @@ library;
 import '../../../core/flight_camera_mode.dart';
 export '../../../core/flight_camera_mode.dart';
 
+import 'dart:collection' show ListBase;
 import 'dart:math' as math;
 
 import '../../../foundation/time/decimation.dart';
@@ -32,6 +33,28 @@ extension FlightCameraIcon on FlightCameraMode {
     FlightCameraMode.orbit => Icons.threesixty,
     FlightCameraMode.free => Icons.control_camera,
   };
+}
+
+/// Replay trail with a retained prefix and a tip sampled at display rate.
+class ReplayTrail extends ListBase<Vector3> {
+  final List<Vector3> history;
+  final Vector3 tip;
+
+  ReplayTrail(this.history, this.tip);
+
+  @override
+  int get length => history.length + 1;
+
+  @override
+  Vector3 operator [](int index) =>
+      index == history.length ? tip : history[index];
+
+  @override
+  void operator []=(int index, Vector3 value) =>
+      throw UnsupportedError('Replay trail is read-only');
+
+  @override
+  set length(int value) => throw UnsupportedError('Replay trail is read-only');
 }
 
 /// Everything a flight painter needs, rebuilt on every telemetry tick.
@@ -430,29 +453,30 @@ FlightScene? buildReplayScene({
   // telemetry the rocket would otherwise hold 100 ms then jump a full
   // step, visible even at that rate. The chase/onboard lenses ride on
   // `rocketPos`, so their cameras smooth with the same interpolation.
-  final full = smoothingEnabled ? pos.smoothWorld : pos.rawWorld;
-  final trail = _cappedPrefix(full, tip + 1);
-  Vector3 tipPoint;
-  if (smoothingEnabled &&
-      tip >= 0 &&
-      tip + 1 < pos.smoothWorld.length &&
-      pos.fixRelMs[tip + 1] > pos.fixRelMs[tip] &&
-      positionMs > pos.fixRelMs[tip]) {
-    tipPoint = _splineTip(pos, tip, positionMs);
-    if (trail.isNotEmpty) trail[trail.length - 1] = tipPoint;
+  final List<Vector3> trail;
+  final Vector3 tipPoint;
+  final (double, double) historyExtents;
+  if (smoothingEnabled) {
+    final history = pos.smoothedHistory(tip);
+    tipPoint =
+        tip + 1 < pos.smoothWorld.length &&
+            pos.fixRelMs[tip + 1] > pos.fixRelMs[tip] &&
+            positionMs > pos.fixRelMs[tip]
+        ? _splineTip(pos, tip, positionMs)
+        : pos.smoothWorld[tip];
+    trail = ReplayTrail(history, tipPoint);
+    historyExtents = pos.historyExtents;
   } else {
+    trail = _cappedPrefix(pos.rawWorld, tip + 1);
     tipPoint = trail.last;
+    historyExtents = _trailExtents(trail);
   }
 
-  // Camera framing follows the played flight; the grid holds the whole
-  // recording's extents (see FlightScene.gridMax*).
-  var maxAlt = tipPoint.y;
-  var maxHoriz = math.sqrt(tipPoint.x * tipPoint.x + tipPoint.z * tipPoint.z);
-  for (final p in trail) {
-    if (p.y > maxAlt) maxAlt = p.y;
-    final h = math.sqrt(p.x * p.x + p.z * p.z);
-    if (h > maxHoriz) maxHoriz = h;
-  }
+  // Camera framing follows the played flight; the grid covers the recording.
+  final (historyAlt, historyHoriz) = historyExtents;
+  final tipHoriz = math.sqrt(tipPoint.x * tipPoint.x + tipPoint.z * tipPoint.z);
+  final maxAlt = math.max(tipPoint.y, historyAlt);
+  final maxHoriz = math.max(tipHoriz, historyHoriz);
 
   final attitude = replayAttitude(
     frames: frames,
@@ -480,6 +504,16 @@ FlightScene? buildReplayScene({
     showParachute: c.stateForId(tipFrame.fsmStateId).showsParachute,
     siteName: site?.name,
   );
+}
+
+(double, double) _trailExtents(List<Vector3> points) {
+  var alt = double.negativeInfinity;
+  var horizSquared = 0.0;
+  for (final p in points) {
+    alt = math.max(alt, p.y);
+    horizSquared = math.max(horizSquared, p.x * p.x + p.z * p.z);
+  }
+  return (alt, math.sqrt(horizSquared));
 }
 
 /// Whole-flight extents per decoded recording, keyed by the frame list
@@ -575,8 +609,8 @@ const int replayAttitudeHalfMs = 500;
 /// build is O(N) per frame — a 26k-frame flight would sweep the whole log
 /// 60×/s. The fix subsequence, its world positions and the centered
 /// smoothed positions depend only on the frame list + anchor, so they are
-/// built once per recording and reused. Per build is then two binary
-/// searches plus a ≤400-point capped trail.
+/// built once per recording and reused. The capped smoothed prefix is
+/// reused until the playhead crosses a GPS fix.
 class _ReplayPosCache {
   final double lat0;
   final double lon0;
@@ -585,7 +619,25 @@ class _ReplayPosCache {
   final List<Vector3> rawWorld;
   final List<Vector3> smoothWorld;
 
-  const _ReplayPosCache({
+  int? _historyTip;
+  List<Vector3> _history = const [];
+  (double, double) historyExtents = (double.negativeInfinity, 0);
+
+  List<Vector3> smoothedHistory(int tip) {
+    if (_historyTip != tip) {
+      _historyTip = tip;
+      _history = List.unmodifiable(
+        strideStableIndices(
+          tip + 1,
+          flightTrailMaxPoints,
+        ).where((index) => index != tip).map((index) => smoothWorld[index]),
+      );
+      historyExtents = _trailExtents(_history);
+    }
+    return _history;
+  }
+
+  _ReplayPosCache({
     required this.lat0,
     required this.lon0,
     required this.cosLat0,

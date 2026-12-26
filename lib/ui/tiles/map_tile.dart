@@ -1,10 +1,11 @@
+import 'dart:math' as math;
+
 import '../../foundation/time/time_series.dart';
 
 import 'package:serial/serial.dart' show TelemetryField, TelemetryFrame;
 
 import '../../foundation/time/decimation.dart';
 
-import 'package:flutter/gestures.dart' show PointerPanZoomUpdateEvent;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -16,6 +17,7 @@ import '../../state/vehicle_frames_provider.dart';
 import '../../state/telemetry_store.dart';
 import '../../theme/app_colors.dart';
 import '../components/tool_button.dart';
+import './shared/camera_gestures.dart';
 import './shared/map_tiles.dart';
 import './shared/tile_io.dart' show satelliteAttribution, streetAttribution;
 
@@ -29,8 +31,9 @@ import './shared/tile_io.dart' show satelliteAttribution, streetAttribution;
 ///   Track/marker overlays are leaf [ConsumerWidget]s ([_TrackPolylines],
 ///   [_LiveMarkers]) that repaint on their own.
 /// - Follow moves are driven by a [ref.listen] subscription (no rebuild) and
-///   a manual drag drops follow mode, so the camera never fights the user's
-///   pan on the next telemetry tick.
+///   manual panning drops follow mode. Zoom keeps the followed vehicle centered.
+/// - The 2D map stays north-up and anchors pinch zoom on the pointer/fingers;
+///   see docs/architecture.md.
 /// - The GPS track is stride-decimated ([gpsTrackPoints]) — a full 9000-frame
 ///   ring would otherwise force flutter_map to re-project 9000 points on
 ///   every pan/zoom frame.
@@ -48,7 +51,7 @@ class _MapWidgetState extends ConsumerState<MapTile> {
   String? _followVehicleId;
   bool _satellite = true;
   bool _mapReady = false;
-  double _zoom = 15;
+  LatLng? _followTarget;
   bool _followMoveScheduled = false;
 
   static final _streetTiles = buildStreetLayer();
@@ -57,42 +60,59 @@ class _MapWidgetState extends ConsumerState<MapTile> {
 
   static const _scrollZoom = SnapScrollZoomOptions();
 
-  static const _interactionOptions = InteractionOptions(
-    scrollZoomOptions: _scrollZoom,
-    flags:
-        InteractiveFlag.drag |
-        InteractiveFlag.scrollWheelZoom |
-        InteractiveFlag.pinchZoom,
+  // `disabled()` is not const, so these options stay `final`.
+  static final _interactionOptions = InteractionOptions(
+    // Ctrl+drag / Ctrl+click rotate regardless of `InteractiveFlag.rotate`.
+    cursorKeyboardRotationOptions: CursorKeyboardRotationOptions.disabled(),
+    flags: InteractiveFlag.none,
   );
 
   void _onMapReady() {
     _mapReady = true;
   }
 
-  /// Tracks the live zoom and drops follow mode on a manual drag (centre
-  /// moved at constant zoom). Zoom gestures keep follow: [_zoom] is updated
-  /// so the next follow tick re-centres at the new zoom instead of snapping
-  /// back. Programmatic follow moves arrive with `hasGesture: false` and
-  /// never clear the flag.
-  void _onPositionChanged(MapCamera position, bool hasGesture) {
-    final zoomChanged = (position.zoom - _zoom).abs() > 1e-9;
-    _zoom = position.zoom;
-    if (hasGesture && !zoomChanged && _follow) {
-      setState(() => _follow = false);
+  void _onCameraGesture(
+    Offset previous,
+    Offset current,
+    double scale, {
+    required bool isPinch,
+  }) {
+    if (!_mapReady) return;
+    final camera = _mapController.camera;
+    final zoom = camera.clampZoom(camera.zoom + math.log(scale) / math.ln2);
+    if (_follow) {
+      if (isPinch) {
+        final target = _followTarget;
+        if (target != null) {
+          if (zoom != camera.zoom) _mapController.move(target, zoom);
+          return;
+        }
+      } else {
+        setState(() => _follow = false);
+      }
     }
+    final zoomCenter = camera.focusedZoomCenter(previous, zoom);
+    final center = camera.unprojectAtZoom(
+      camera.projectAtZoom(zoomCenter, zoom) + previous - current,
+      zoom,
+    );
+    _mapController.move(center, zoom);
   }
 
   void _scheduleFollow(LatLng target) {
+    _followTarget = target;
     if (_followMoveScheduled) return;
     _followMoveScheduled = true;
-    final zoom = _zoom;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _followMoveScheduled = false;
       // The user may have grabbed the map (clearing follow) between the
       // schedule and this frame — re-check before yanking the camera.
-      if (!mounted || !_mapReady || !_follow) return;
+      final latest = _followTarget;
+      if (!mounted || !_mapReady || !_follow || latest == null) return;
       try {
-        _mapController.move(target, zoom);
+        // Read the current zoom in the callback so an intervening gesture
+        // is not reverted.
+        _mapController.move(latest, _mapController.camera.zoom);
       } catch (_) {
         // Map tore down / not ready yet — the next tick retries.
       }
@@ -127,28 +147,34 @@ class _MapWidgetState extends ConsumerState<MapTile> {
         : vehicleFramesProvider(followVehicle.id)
               .select((frames) => frames.lastOrNull);
     ref.listen(followFrame, (_, next) {
-      if (!_follow || !_mapReady) return;
-      if (next == null || !next.gpsHasFix) return;
+      if (next == null) {
+        _followTarget = null;
+        return;
+      }
+      if (!_follow || !_mapReady || !next.gpsHasFix) return;
       _scheduleFollow(LatLng(next.latitude, next.longitude));
     });
 
     // Read the initial fix without subscribing the map skeleton to telemetry.
     final firstFix = ref.read(followFrame);
-    final initialCenter = (firstFix != null && firstFix.gpsHasFix)
+    final initialFix = (firstFix != null && firstFix.gpsHasFix)
         ? LatLng(firstFix.latitude, firstFix.longitude)
-        : (site != null
-              ? LatLng(site.latitude, site.longitude)
-              : const LatLng(50.0755, 14.4378));
+        : null;
+    if (_follow) _followTarget ??= initialFix;
+    final initialCenter =
+        initialFix ??
+        (site != null
+            ? LatLng(site.latitude, site.longitude)
+            : const LatLng(50.0755, 14.4378));
 
     return LayoutBuilder(
       builder: (context, constraints) {
         return Stack(
           children: [
-            Listener(
-              // Trackpad swipe arrives as pointer pan/zoom events rather
-              // than wheel scrolls (which flutter_map ignores), so without
-              // this a two-finger swipe does nothing on the map.
-              onPointerPanZoomUpdate: _trackpadZoom,
+            CameraGestureDetector(
+              onUpdate: _onCameraGesture,
+              wheelScale: (dy) =>
+                  math.pow(2, -dy * _scrollZoom.zoomRate).toDouble(),
               child: FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
@@ -164,7 +190,6 @@ class _MapWidgetState extends ConsumerState<MapTile> {
                       : streetMapBackground,
                   interactionOptions: _interactionOptions,
                   onMapReady: _onMapReady,
-                  onPositionChanged: _onPositionChanged,
                 ),
                 children: [
                   _satellite ? _satelliteTiles : _streetTiles,
@@ -233,6 +258,8 @@ class _MapWidgetState extends ConsumerState<MapTile> {
                             _scheduleFollow(
                               LatLng(frame.latitude, frame.longitude),
                             );
+                          } else if (_follow) {
+                            _followTarget = null;
                           }
                         },
                       ),
@@ -270,35 +297,6 @@ class _MapWidgetState extends ConsumerState<MapTile> {
   void dispose() {
     _mapController.dispose();
     super.dispose();
-  }
-
-  /// Trackpad two-finger swipe → zoom. Precision touchpads report swipes as
-  /// pointer pan/zoom events rather than wheel scrolls, which flutter_map
-  /// ignores — without this a swipe does nothing on the map. Mirrors the
-  /// wheel path exactly (same velocity, same cursor anchoring).
-  ///
-  /// The pinch (scale) component is deliberately skipped: flutter_map's own
-  /// pinch-zoom owns it, so handling scale here too would double-zoom every
-  /// pinch.
-  void _trackpadZoom(PointerPanZoomUpdateEvent event) {
-    if (!_mapReady) return;
-    if ((event.scale - 1.0).abs() >= 0.001) return;
-    final dy = event.panDelta.dy;
-    if (dy == 0) return;
-    try {
-      final camera = _mapController.camera;
-      final newZoom = (camera.zoom - dy * _scrollZoom.zoomRate).clamp(
-        3.0,
-        19.0,
-      );
-      _zoom = newZoom;
-      _mapController.move(
-        camera.focusedZoomCenter(event.localPosition, newZoom),
-        newZoom,
-      );
-    } catch (_) {
-      // Controller not ready / torn down mid-gesture — safe to drop.
-    }
   }
 }
 

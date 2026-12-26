@@ -5,13 +5,15 @@ import 'package:trycatch/ui/components/tool_button.dart';
 import 'package:trycatch/ui/screens/tile_leaf_scope.dart';
 import 'package:trycatch/ui/tiles/shared/flight_3d_common.dart';
 import 'package:trycatch/ui/tiles/shared/flight_3d_shell.dart';
+import 'package:trycatch/ui/tiles/shared/orbit_camera.dart';
 
 /// Locks the shared 3D flight shell contract: the camera-mode picker shows
 /// one button per mode (none for the fixed onboard lens), the persisted leaf
 /// mode is restored once, and mode changes are reported back to the leaf.
 void main() {
-  testWidgets('shell shows one button per picker mode, none when fixed',
-      (tester) async {
+  testWidgets('shell shows one button per picker mode, none when fixed', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -27,8 +29,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(
-        find.byType(ToolFab), findsNWidgets(FlightCameraMode.values.length));
+    expect(find.byType(ToolFab), findsNWidgets(FlightCameraMode.values.length));
 
     await tester.pumpWidget(
       MaterialApp(
@@ -62,8 +63,7 @@ void main() {
         ),
       ),
     );
-    final state =
-        tester.state<_ShellHarnessState>(find.byType(_ShellHarness));
+    final state = tester.state<_ShellHarnessState>(find.byType(_ShellHarness));
     expect(state.mode, FlightCameraMode.orbit);
 
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
@@ -85,8 +85,7 @@ void main() {
         ),
       ),
     );
-    final state =
-        tester.state<_ShellHarnessState>(find.byType(_ShellHarness));
+    final state = tester.state<_ShellHarnessState>(find.byType(_ShellHarness));
     expect(state.mode, FlightCameraMode.chase);
 
     state.setShellMode(FlightCameraMode.orbit);
@@ -95,9 +94,30 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
   });
 
-  test('onboard drag spin turns around the nose axis and wraps', () {
-    expect(spinAfterDrag(0, 30), closeTo(348, 1e-9));
-    expect(spinAfterDrag(348, -30), closeTo(0, 1e-9));
+  testWidgets('flight-path drag reverses horizontal orbit only', (
+    tester,
+  ) async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const _ShellHarness(),
+      ),
+    );
+    final state = tester.state<_ShellHarnessState>(find.byType(_ShellHarness));
+    final initial = container.read(orbitCameraProvider);
+    state.orbitBy(const Offset(-25, 10));
+    final moved = container.read(orbitCameraProvider);
+    expect(moved.azimuthDeg, (initial.azimuthDeg - 10) % 360);
+    expect(moved.elevationDeg, initial.elevationDeg + 4);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('onboard drag right turns the gaze right and wraps', () {
+    expect(spinAfterDrag(0, 30), closeTo(12, 1e-9));
+    expect(spinAfterDrag(350, 50), closeTo(10, 1e-9));
+    expect(spinAfterDrag(10, -50), closeTo(350, 1e-9));
   });
 }
 

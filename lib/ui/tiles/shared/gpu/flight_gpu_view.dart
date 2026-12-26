@@ -183,14 +183,29 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
   static const double _rocketScale = 0.8 / 2.15;
 
   late final fs.Scene _engineScene;
+  bool? _skyDark;
 
   fs.Geometry? _grid;
   ({double half, double step, double width})? _gridKey;
   fs.PolylineGeometry? _trailLines;
+  fs.LineSegmentsGeometry? _trailTipLine;
+  (vm64.Vector3, vm64.Vector3, double)? _trailTipKey;
+  List<vm64.Vector3>? _renderedReplayHistory;
+  ({
+    List<vm64.Vector3> history,
+    ElevationGrid dem,
+    double lat,
+    double lon,
+    double cosLat,
+  })?
+  _clampedHistoryKey;
+  List<vm64.Vector3> _clampedHistory = const [];
   int _trailPointCount = 0;
   double? _trailLineWidth;
   int? _trailFingerprint;
   fs.LineSegmentsGeometry? _dropLine;
+  (vm64.Vector3, double, double)? _dropLineKey;
+  Color? _trailColor;
   fs.MeshGeometry? _airframe;
   bool? _airframeNose;
   fs.MeshGeometry? _chute;
@@ -238,10 +253,16 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
   );
 
   @override
+  void dispose() {
+    _engineScene.dispose();
+    super.dispose();
+  }
+
+  @override
   void initState() {
     super.initState();
     _engineScene = fs.Scene();
-    _engineScene.skybox = fs.Skybox(_skySource());
+    _updateSkybox();
     // Sun matching the terrain hillshade direction, mirrored into the
     // engine's frame like the camera (see `_engineCamera`).
     _engineScene.directionalLight = fs.DirectionalLight(
@@ -252,18 +273,22 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
 
   bool get _dark => AppThemeMode.instance.value;
 
-  fs.GradientSkySource _skySource() {
+  void _updateSkybox() {
     final dark = _dark;
-    return fs.GradientSkySource(
-      zenithColor: dark
-          ? vm.Vector3(0.031, 0.043, 0.109)
-          : vm.Vector3(0.498, 0.659, 0.851),
-      horizonColor: dark
-          ? vm.Vector3(0.239, 0.227, 0.302)
-          : vm.Vector3(0.914, 0.902, 0.925),
-      groundColor: dark
-          ? vm.Vector3(0.165, 0.180, 0.165)
-          : vm.Vector3(0.717, 0.737, 0.682),
+    if (_skyDark == dark) return;
+    _skyDark = dark;
+    _engineScene.skybox = fs.Skybox(
+      fs.GradientSkySource(
+        zenithColor: dark
+            ? vm.Vector3(0.031, 0.043, 0.109)
+            : vm.Vector3(0.498, 0.659, 0.851),
+        horizonColor: dark
+            ? vm.Vector3(0.239, 0.227, 0.302)
+            : vm.Vector3(0.914, 0.902, 0.925),
+        groundColor: dark
+            ? vm.Vector3(0.165, 0.180, 0.165)
+            : vm.Vector3(0.717, 0.737, 0.682),
+      ),
     );
   }
 
@@ -337,41 +362,64 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
     );
   }
 
-  /// GPS trail as one connected camera-facing strip: joints share averaged
-  /// directions, so a dense polyline reads as one line instead of a dashed
-  /// set of butt-jointed quads (the old per-segment batch). The strip is
-  /// rebuilt when the trail content (points move when the replay smoothing
-  /// toggle flips) or the width bucket changes. The renderer aligns it with
-  /// the camera. Positions are x-negated (mirrored
-  /// frame, see `_engineCamera`); the node lives outside the mirroring root
-  /// like the grid.
+  /// Replay keeps the recorded strip resident while its last segment extends
+  /// to the interpolated position. Ribbons live outside the mirrored root.
   void _ensureTrailLines(FlightScene scene, double camDist) {
-    if (scene.trail.length < 2) {
-      _trailLines = null;
-      _trailPointCount = 0;
-      _trailFingerprint = null;
-      return;
-    }
+    final trail = scene.trail;
+    final history = trail is ReplayTrail ? trail.history : trail;
     final width = _lineWidthBucket(camDist, px: 2.0);
-    final fingerprint = _trailFingerprintOf(scene.trail);
-    if (_trailLines != null &&
-        _trailPointCount == scene.trail.length &&
-        _trailLineWidth == width &&
-        _trailFingerprint == fingerprint) {
-      return;
+    final fingerprint = trail is ReplayTrail
+        ? null
+        : _trailFingerprintOf(history);
+    if (_trailPointCount != history.length ||
+        _trailLineWidth != width ||
+        _trailFingerprint != fingerprint ||
+        !identical(
+          _renderedReplayHistory,
+          trail is ReplayTrail ? history : null,
+        )) {
+      _trailLineWidth = width;
+      _trailFingerprint = fingerprint;
+      _trailPointCount = history.length;
+      _renderedReplayHistory = trail is ReplayTrail ? history : null;
+      _trailLines = history.length < 2
+          ? null
+          : fs.PolylineGeometry(
+              [for (final p in history) vm.Vector3(-p.x, p.y, p.z)],
+              width: width,
+              widthMode: fs.PolylineWidthMode.worldUnits,
+            );
     }
-    _trailLineWidth = width;
-    _trailFingerprint = fingerprint;
-    _trailPointCount = scene.trail.length;
-    _trailLines = fs.PolylineGeometry(
-      [for (final p in scene.trail) vm.Vector3(-p.x, p.y, p.z)],
-      width: width,
-      widthMode: fs.PolylineWidthMode.worldUnits,
-    );
+    final tipKey =
+        trail is ReplayTrail && history.isNotEmpty && history.last != trail.tip
+        ? (history.last, trail.tip, width)
+        : null;
+    if (_trailTipKey != tipKey) {
+      _trailTipKey = tipKey;
+      _trailTipLine = tipKey == null
+          ? null
+          : _flightLine(tipKey.$1, tipKey.$2, tipKey.$3);
+    }
   }
 
-  /// Cheap whole-content hash: the trail length alone cannot see point
-  /// moves (replay smoothing reshapes the line without adding points).
+  fs.LineSegmentsGeometry _flightLine(
+    vm64.Vector3 from,
+    vm64.Vector3 to,
+    double width,
+  ) => fs.LineSegmentsGeometry(
+    fs.LineSegmentData(
+      positions: Float32List.fromList([
+        -from.x,
+        from.y,
+        from.z,
+        -to.x,
+        to.y,
+        to.z,
+      ]),
+    ),
+    width: width,
+  );
+
   final _vehicleTrails = <String, (int, double, fs.PolylineGeometry)>{};
   final _vehicleMaterials = <int, fs.Material>{};
   final _vehicleMarkers = <VehicleModel?, fs.MeshGeometry>{};
@@ -444,29 +492,15 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
     return h;
   }
 
-  /// Rocket→ground drop line as depth-tested engine geometry: it correctly
-  /// hides behind the airframe while staying visible on the terrain surface
-  /// (depth bias). Two vertices — rebuilt per frame. Mirrored frame, see
-  /// `_engineCamera`.
-  void _ensureDropLine(
-    FlightScene scene,
-    vm64.Vector3 anchor,
-    double groundY,
-    double camDist,
-  ) {
-    if (anchor.y - groundY < 0.05) {
-      _dropLine = null;
-      return;
-    }
-    _dropLine = fs.LineSegmentsGeometry(
-      fs.LineSegmentData(
-        positions: Float32List.fromList([
-          -anchor.x, anchor.y, anchor.z, //
-          -anchor.x, groundY, anchor.z, //
-        ]),
-      ),
-      width: _lineWidthBucket(camDist, px: 1.2),
-    );
+  /// Reuse the depth-tested line during camera-only motion.
+  void _ensureDropLine(vm64.Vector3 anchor, double groundY, double camDist) {
+    final width = _lineWidthBucket(camDist, px: 1.2);
+    final key = anchor.y - groundY < 0.05 ? null : (anchor, groundY, width);
+    if (_dropLineKey == key) return;
+    _dropLineKey = key;
+    _dropLine = key == null
+        ? null
+        : _flightLine(anchor, vm64.Vector3(anchor.x, groundY, anchor.z), width);
   }
 
   void _ensureRocket(FlightScene scene) {
@@ -675,10 +709,31 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
     final clampedPos = under > 0
         ? vm64.Vector3(reported.x, surfaceY, reported.z)
         : reported;
-    final clampedTrail = <vm64.Vector3>[];
-    for (final p in scene.trail) {
-      final s = surfaceAt(p);
-      clampedTrail.add(s > p.y ? vm64.Vector3(p.x, s, p.z) : p);
+    vm64.Vector3 clampPoint(vm64.Vector3 point) {
+      final height = surfaceAt(point);
+      return height > point.y ? vm64.Vector3(point.x, height, point.z) : point;
+    }
+
+    final trail = scene.trail;
+    final List<vm64.Vector3> clampedTrail;
+    if (trail is ReplayTrail) {
+      final key = (
+        history: trail.history,
+        dem: dem,
+        lat: anchor.lat,
+        lon: anchor.lon,
+        cosLat: anchor.cosLat,
+      );
+      if (_clampedHistoryKey != key) {
+        _clampedHistoryKey = key;
+        _clampedHistory = trail.history.map(clampPoint).toList(growable: false);
+      }
+      clampedTrail = ReplayTrail(
+        _clampedHistory,
+        identical(trail.tip, reported) ? clampedPos : clampPoint(trail.tip),
+      );
+    } else {
+      clampedTrail = trail.map(clampPoint).toList(growable: false);
     }
     final display = FlightScene(
       trail: clampedTrail,
@@ -686,6 +741,8 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
       rocketIsDeadReckoning: scene.rocketIsDeadReckoning,
       maxAlt: scene.maxAlt,
       maxHoriz: scene.maxHoriz,
+      gridMaxAlt: scene.gridMaxAlt,
+      gridMaxHoriz: scene.gridMaxHoriz,
       pitchDeg: scene.pitchDeg,
       yawDeg: scene.yawDeg,
       rollDeg: scene.rollDeg,
@@ -832,10 +889,14 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
         if (!hasTerrain) _ensureGrid(scene, gridDist);
         _ensureTrailLines(scene, camDist);
         final primaryColor = widget.primaryColorArgb;
-        _trailLineMaterial.baseColorFactor = toEngineColor(
-          primaryColor == null ? AppColors.seriesGpsTrack : Color(primaryColor),
-        );
-        _ensureDropLine(scene, meshAnchor, display.surfaceY, camDist);
+        final trailColor = primaryColor == null
+            ? AppColors.seriesGpsTrack
+            : Color(primaryColor);
+        if (_trailColor != trailColor) {
+          _trailColor = trailColor;
+          _trailLineMaterial.baseColorFactor = toEngineColor(trailColor);
+        }
+        _ensureDropLine(meshAnchor, display.surfaceY, camDist);
         final engineCamera = _engineCamera(clamped);
 
         // Meshes render under the mirroring root (paired with the mirrored
@@ -890,12 +951,17 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
             fs.SceneMesh(geometry: _grid!, material: _gridMaterial),
           if (_trailLines != null)
             fs.SceneMesh(geometry: _trailLines!, material: _trailLineMaterial),
+          if (_trailTipLine != null)
+            fs.SceneMesh(
+              geometry: _trailTipLine!,
+              material: _trailLineMaterial,
+            ),
           ..._vehicleMeshes(camDist),
           if (_dropLine != null)
             fs.SceneMesh(geometry: _dropLine!, material: _dropLineMaterial),
         ];
 
-        _engineScene.skybox = fs.Skybox(_skySource());
+        _updateSkybox();
 
         final view = fs.SceneView(
           _engineScene,
@@ -937,8 +1003,17 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
     );
   }
 
+  _TerrainMaterial? _terrainMaterial;
+  fs.Texture2D? _terrainMaterialTexture;
+
   fs.Material _drapeMaterial(_TerrainDrape drape) {
-    return _TerrainMaterial(colorTexture: drape.texture);
+    final texture = drape.texture;
+    if (_terrainMaterial == null ||
+        !identical(_terrainMaterialTexture, texture)) {
+      _terrainMaterialTexture = texture;
+      _terrainMaterial = _TerrainMaterial(colorTexture: texture);
+    }
+    return _terrainMaterial!;
   }
 }
 

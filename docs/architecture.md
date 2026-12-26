@@ -43,7 +43,13 @@ The recording repository computes preview profiles off the UI isolate and uses
 the first raw chunk as the trim timeline origin. Trim files are finalized in
 a staging directory before publication. Replay ticks and display interpolation
 share a monotonic clock. Secondary vehicle history uses a read-only prefix
-of its decoded series at the playhead.
+of its decoded series at the playhead. The 3D views cache secondary GPS
+samples before selecting that prefix, and reuse the smoothed primary trail
+prefix across display frames. See [3D rendering](3d-rendering.md).
+
+Dashboard tiles have individual repaint boundaries. Replay charts cache
+whole-bucket extrema for the recording and resample the bucket that crosses
+the playhead, preserving the per-series connection to the future trace.
 
 ## Connection and recording lifecycle
 
@@ -95,7 +101,16 @@ TwoClickButton and its group controller share arm/confirm/sent behavior and
 timer ownership for command and FSM controls. AppFeedback is the sole toast
 entry, and renderer colors live in AppColors.
 
-3D rendering is GPU-only; see [3d-rendering.md](3d-rendering.md). Terrain meshes
+3D rendering is GPU-only; see [3d-rendering.md](3d-rendering.md). The 2D map
+stays north-up: cursor/keyboard rotation is disabled because it bypasses
+`InteractiveFlag.rotate`. The map and 3D views share a camera gesture
+detector that batches mouse, touchscreen, wheel, and trackpad input and applies translation and scale
+together. It waits one frame for staggered two-finger moves. Trackpad pan translates the
+map or orbits the 3D camera. A trackpad pinch uses scale alone. Wheel and
+trackpad zoom anchor on the cursor when follow mode is off. Zoom keeps the followed vehicle
+centered at its latest fix. A manual pan releases follow mode.
+Re-enabling follow recentres on the latest fix, and scheduled follow moves
+read the live camera zoom. Terrain meshes
 and GPU vertex conversion run in isolates. Image decoding and native texture
 upload require the Flutter engine, so imagery jobs are limited to two and atlas
 uploads are serialized. Context-only atlases are capped at 2 megapixels; detailed

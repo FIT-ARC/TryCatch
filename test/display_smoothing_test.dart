@@ -67,6 +67,26 @@ void main() {
       expect(d, closeTo(0.0, 1e-9));
     });
 
+    test('smoothed replay retains trail history between GPS fixes', () {
+      final frames = driftFrames(1000);
+      ReplayTrail trailAt(int positionMs) =>
+          buildReplayScene(
+                frames: frames,
+                positionMs: positionMs,
+                site: _site,
+                smoothingEnabled: true,
+              )!.trail
+              as ReplayTrail;
+      final atFix = trailAt(28000);
+      final between = trailAt(28020);
+      expect(between.history, same(atFix.history));
+      expect(between.tip, isNot(atFix.tip));
+      expect(between.last, same(between.tip));
+      expect(between.length, atFix.length);
+      expect(trailAt(28040).history, isNot(same(atFix.history)));
+      expect(trailAt(12000).tip.y, lessThan(atFix.tip.y));
+    });
+
     test('raw rocket sits on the raw playhead fix', () {
       final frames = driftFrames(200);
       final scene = buildReplayScene(

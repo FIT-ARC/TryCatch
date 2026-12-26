@@ -10,16 +10,18 @@ import '../components/waiting_for_data.dart';
 import './shared/flight_3d_common.dart';
 import './shared/gpu/rocket_gpu_view.dart';
 import './shared/orbit_camera.dart';
+import './shared/orbit_gestures.dart';
 import './shared/replay_vsync.dart';
+import './shared/trackpad_zoom.dart' show scrollZoomFactor;
 
 /// 3D rocket orientation view: the parametric rocket mesh rendered on the
-/// GPU (`RocketGpuView`), transformed by the rocket's attitude. Drag orbits
-/// the shared camera; a corner compass shows the North / East / Up world
-/// axes with the same colours as the flight-path view. No zoom — the fixed
-/// framing always fits the airframe.
+/// GPU (`RocketGpuView`), transformed by the rocket's attitude. Drag and
+/// two-finger pan orbit the shared camera, pinch/wheel zooms, double-tap
+/// resets the zoom; a corner compass shows the North / East / Up world axes
+/// with the same colours as the flight-path view.
 ///
 /// Attitude is rocket-oriented: pitch = tilt from vertical, yaw = heading,
-/// roll = spin around the longitudinal axis. Drag orbits the shared camera.
+/// roll = spin around the longitudinal axis.
 class Rocket3dTile extends ConsumerStatefulWidget {
   const Rocket3dTile({super.key});
 
@@ -27,8 +29,33 @@ class Rocket3dTile extends ConsumerStatefulWidget {
   ConsumerState<Rocket3dTile> createState() => _Rocket3dWidgetState();
 }
 
+const double _rocketMinZoom = 0.5;
+const double _rocketMaxZoom = 3.0;
+
+/// Wheel-zoom step for the orientation viewer: scroll up (negative dy) zooms
+/// in, scroll down zooms out — same sense and curve as [scrollZoomFactor],
+/// clamped to the usable framing range.
+@visibleForTesting
+double zoomAfterWheel(double current, double scrollDeltaDy) =>
+    (current * scrollZoomFactor(scrollDeltaDy)).clamp(
+      _rocketMinZoom,
+      _rocketMaxZoom,
+    );
+
 class _Rocket3dWidgetState extends ConsumerState<Rocket3dTile>
     with SingleTickerProviderStateMixin, ReplayVsync {
+  double _zoom = 1.0;
+
+  void _zoomBy(double factor) {
+    setState(() {
+      _zoom = (_zoom * factor).clamp(_rocketMinZoom, _rocketMaxZoom);
+    });
+  }
+
+  void _resetZoom() {
+    setState(() => _zoom = 1.0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final connector = ref.watch(activeConnectorProvider);
@@ -49,10 +76,12 @@ class _Rocket3dWidgetState extends ConsumerState<Rocket3dTile>
     final camera = ref.watch(orbitCameraProvider);
     final replay = ref.watch(replayRenderStateProvider);
     final displayPosition = replayDisplayMs(replay);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onPanUpdate: (details) =>
-          ref.read(orbitCameraProvider.notifier).orbit(details.delta),
+    return OrbitGestureDetector(
+      onOrbit: (delta) => ref
+          .read(orbitCameraProvider.notifier)
+          .orbit(Offset(-delta.dx, delta.dy)),
+      onZoom: _zoomBy,
+      onDoubleTap: _resetZoom,
       child: Row(
         children: [
           for (final (index, vehicle) in vehicles.indexed)
@@ -121,6 +150,7 @@ class _Rocket3dWidgetState extends ConsumerState<Rocket3dTile>
       showNoseCone: airframe?.hasNosecone ?? true,
       showParachute: airframe?.showsParachute ?? false,
       satellite: vehicle.model == VehicleModel.satellite,
+      zoom: _zoom,
     );
   }
 }

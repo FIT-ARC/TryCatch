@@ -1,19 +1,17 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart'
-    show PointerPanZoomUpdateEvent, PointerScrollEvent;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../components/tool_button.dart';
 import '../../screens/tile_leaf_scope.dart';
 import './orbit_camera.dart';
+import './orbit_gestures.dart';
 import './flight_scene_builder.dart' show FlightCameraIcon;
-import './trackpad_zoom.dart' show scrollZoomFactor;
 
 /// Shared camera state for the 3D flight views: chase / orbit-field / free
-/// mode, wheel-zoom, and the slow auto-rotation ticker for the orbit-field
-/// camera (shared angles, so every view follows).
+/// mode, zoom, and the slow auto-rotation ticker for the orbit-field camera
+/// (shared angles, so every view follows).
 mixin Flight3dShellState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   FlightCameraMode mode = FlightCameraMode.chase;
   double zoom = 1.0;
@@ -49,7 +47,9 @@ mixin Flight3dShellState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   }
 
   void orbitBy(Offset delta) {
-    ref.read(orbitCameraProvider.notifier).orbit(delta, minEl: -15, maxEl: 80);
+    ref
+        .read(orbitCameraProvider.notifier)
+        .orbit(Offset(-delta.dx, delta.dy), minEl: -15, maxEl: 80);
   }
 
   void zoomBy(double factor) {
@@ -72,17 +72,13 @@ mixin Flight3dShellState<T extends ConsumerStatefulWidget> on ConsumerState<T> {
 }
 
 /// Shared chrome around the satellite 3D flight painters: gesture canvas
-/// (drag orbits, wheel/pinch zooms, double-tap resets zoom) and the
-/// camera-mode tool column. [modes] selects which mode buttons show — empty
-/// for the fixed onboard lens. Imagery credit and other extras go in
+/// (drag and two-finger pan orbit, pinch/wheel zoom, double-tap resets zoom)
+/// and the camera-mode tool column. [modes] selects which mode buttons show —
+/// empty for the fixed onboard lens. Imagery credit and other extras go in
 /// [extraOverlays].
 ///
-/// Trackpad gestures arrive as pointer pan/zoom events rather than wheel
-/// scrolls, and the framework routes their swipe component to drag
-/// recognizers — without suppression a two-finger swipe would both zoom
-/// (here) and tilt (via [onOrbit]). While a trackpad gesture is active the
-/// swipe/pinch zooms and drag-orbit is ignored; a real press always clears
-/// the flag so a lost gesture-end can never wedge orbiting off.
+/// Gestures go through [OrbitGestureDetector], so mouse, touch and trackpad
+/// input all share one orbit/zoom path.
 class Flight3dShell extends StatefulWidget {
   /// Painter for the CPU fallback path; null when [child] supplies the view.
   final CustomPainter? painter;
@@ -126,49 +122,21 @@ class Flight3dShell extends StatefulWidget {
 }
 
 class _Flight3dShellState extends State<Flight3dShell> {
-  bool _trackpadZooming = false;
-  double _lastScale = 1.0;
-
-  void _trackpadZoom(PointerPanZoomUpdateEvent event) {
-    _trackpadZooming = true;
-    final factor =
-        scrollZoomFactor(event.panDelta.dy) * (event.scale / _lastScale);
-    _lastScale = event.scale;
-    if (factor != 1.0) widget.onZoomBy(factor);
-  }
-
   @override
   Widget build(BuildContext context) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Listener(
-          onPointerSignal: (event) {
-            if (event is! PointerScrollEvent) return;
-            // Scroll up zooms in, scroll down zooms out.
-            widget.onZoomBy(event.scrollDelta.dy > 0 ? 1 / 1.1 : 1.1);
-          },
-          onPointerPanZoomStart: (_) {
-            _trackpadZooming = true;
-            _lastScale = 1.0;
-          },
-          onPointerPanZoomUpdate: _trackpadZoom,
-          onPointerPanZoomEnd: (_) => _trackpadZooming = false,
-          onPointerDown: (_) => _trackpadZooming = false,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanUpdate: (details) {
-              if (_trackpadZooming) return;
-              widget.onOrbit(details.delta);
-            },
-            onDoubleTap: widget.onResetZoom,
-            child:
-                widget.child ??
-                CustomPaint(
-                  painter: widget.painter,
-                  child: const SizedBox.expand(),
-                ),
-          ),
+        OrbitGestureDetector(
+          onOrbit: widget.onOrbit,
+          onZoom: widget.onZoomBy,
+          onDoubleTap: widget.onResetZoom,
+          child:
+              widget.child ??
+              CustomPaint(
+                painter: widget.painter,
+                child: const SizedBox.expand(),
+              ),
         ),
         // Camera mode buttons (zoom lives in wheel/pinch/double-tap only).
         if (widget.modes.isNotEmpty || widget.cameraButtons.isNotEmpty)

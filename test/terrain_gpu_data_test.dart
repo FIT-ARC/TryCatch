@@ -246,6 +246,37 @@ void main() {
       expect(atlas.indices[6], 0 + 4);
     });
 
+    test('clips coarse triangles that cross the fine core', () {
+      final atlas = buildTerrainAtlasGpuData(
+        tiers: [
+          for (final radius in [0.0, 40.0])
+            TerrainAtlasTier(
+              mesh: mesh(),
+              imageWidth: 256,
+              imageHeight: 256,
+              yOffset: 0,
+              opaqueRadius: radius,
+            ),
+        ],
+        sunDir: vm.Vector3(0, 1, 0),
+      );
+      // The final six indices belong to the unchanged fine quad.
+      var coarseArea = 0.0;
+      for (var i = 0; i < atlas.indices.length - 6; i += 3) {
+        final a = 3 * atlas.indices[i];
+        final b = 3 * atlas.indices[i + 1];
+        final c = 3 * atlas.indices[i + 2];
+        final p = atlas.positions;
+        coarseArea +=
+            ((p[b] - p[a]) * (p[c + 2] - p[a + 2]) -
+                    (p[c] - p[a]) * (p[b + 2] - p[a + 2]))
+                .abs() /
+            2;
+      }
+      // A radius-40 core removes about 1,225 square metres of this quadrant.
+      expect(coarseArea, inInclusiveRange(8770, 8780));
+    });
+
     test('keeps the tier list order in the index list', () {
       final atlas = buildTerrainAtlasGpuData(
         tiers: [

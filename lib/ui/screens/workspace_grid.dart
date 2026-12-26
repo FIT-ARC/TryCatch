@@ -238,7 +238,9 @@ class _WorkspaceGridState extends ConsumerState<WorkspaceGrid> {
                   : customPropertySetting,
             )
           : null,
-      child: widget.editMode ? AbsorbPointer(child: tile) : tile,
+      child: RepaintBoundary(
+        child: widget.editMode ? AbsorbPointer(child: tile) : tile,
+      ),
     );
 
     if (widget.editMode) {

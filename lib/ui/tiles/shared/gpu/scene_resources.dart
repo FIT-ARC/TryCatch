@@ -47,21 +47,23 @@ class _SceneGateState extends State<SceneGate> {
   }
 
   void _waitForResources() {
-    ensureSceneResources().then((_) {
-      if (!mounted) return;
-      // The engine swallows load failures into a normally-completing
-      // future, so readiness — not completion — is the mount condition.
-      setState(() {
-        if (fs.Scene.isReadyToRender) {
-          _ready = true;
-        } else {
-          _failed = true;
-        }
-      });
-    }).catchError((Object _) {
-      if (!mounted) return;
-      setState(() => _failed = true);
-    });
+    ensureSceneResources()
+        .then((_) {
+          if (!mounted) return;
+          // The engine swallows load failures into a normally-completing
+          // future, so readiness — not completion — is the mount condition.
+          setState(() {
+            if (fs.Scene.isReadyToRender) {
+              _ready = true;
+            } else {
+              _failed = true;
+            }
+          });
+        })
+        .catchError((Object _) {
+          if (!mounted) return;
+          setState(() => _failed = true);
+        });
   }
 
   @override

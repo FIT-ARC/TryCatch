@@ -7,7 +7,7 @@ There is no CPU fallback.
 
 | Tile | View | Notes |
 |---|---|---|
-| 3D Rocket | `RocketGpuView` | airframe + parachute uploaded per nose-cone/parachute config; no zoom |
+| 3D Rocket | `RocketGpuView` | airframe + parachute uploaded per nose-cone/parachute config; pinch/wheel zoom |
 | Flight path | `FlightGpuView` (no terrain) | GPU grid + trail + drop line + airframe; labels and compass ride the overlay |
 | 3D Flight | `FlightGpuView` + `SatelliteTerrain` | imagery atlas + DEM relief + 3D blob shadow |
 | Onboard camera | `FlightGpuView` + `OnboardLens` | airframe hidden, glass vignette |
@@ -88,6 +88,16 @@ Terrain processing runs off the UI thread and is cached per launch site:
   full recording's bounds so the ground grid maintains its complete size from
   the start.
 
+Replay display smoothing is enabled by default. Display frames interpolate
+the pose and trail tip while the recorded trail prefix, its terrain heights,
+and its GPU strip are retained between fixes at the same line width. A theme
+change replaces the gradient skybox. The two flight-path tiles reverse the
+horizontal drag before passing it to the shared orbit controller.
+
+The 3D framebuffer uses native display resolution and the renderer’s default
+anti-aliasing. Camera-only updates reuse trail tip and drop line geometry
+while their endpoints and width buckets stay fixed.
+
 ## Rendering paths
 
 1. **flutter_scene (Flutter GPU)** renders all 3D scene elements: the PBR
@@ -139,4 +149,6 @@ viewport and uses the shared orbit direction across those viewports.
 
 The satellite terrain layers blend in a single drape mesh, preserving their feathered seams and the horizon fade. Terrain views omit the screen-space launch-site caption because it cannot be occluded by the terrain mesh.
 
-The atlas omits coarse terrain triangles fully covered by the opaque core of a finer tier. The overlap at the feathered transition remains.
+The atlas clips coarse triangles against an inscribed polygon in the opaque
+core of the finer tier. Coarse triangles outside the core back the feathered
+transition. Clipping and stream conversion run on a worker isolate.
