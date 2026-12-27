@@ -88,6 +88,12 @@
   `watch(telemetryStoreProvider)` in new tiles.
 * Charts: use `TimeSeriesChart` for telemetry. Channel-profile rendering
   uses bins and shares axis/touch helpers; rates use `RateSeriesView`.
+* Signal analysis shares the active replay transport. It charts recorded
+  hop observations in two-second bins. Topology edges route through the
+  corresponding dual-axis plot, which reserves space between node columns.
+  Declared links remain visible during periods without traffic. SVG export
+  shares the link bins and topology layout with Signal analysis. Replay ticks
+  update activity colors against the playhead and reuse routed chart geometry.
 * Replay chart ticks reuse recorded bucket extrema and resample the playhead
   bucket. Dashboard tile repaint boundaries isolate animated content.
 * Dialogs: one `AlertDialog` shape — title, body, `TextButton` Cancel +

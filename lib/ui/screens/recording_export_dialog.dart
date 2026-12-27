@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../services/recording_export.dart';
 import '../../session/feedback.dart';
 import '../../state/recording_provider.dart';
+import '../../state/toast_store.dart';
 import 'recording_info.dart';
 
 class RecordingExportDialog extends ConsumerStatefulWidget {
@@ -62,7 +65,25 @@ class _RecordingExportDialogState extends ConsumerState<RecordingExportDialog> {
         format: _format,
       );
       if (!mounted) return;
-      ref.successToast('Saved to $path');
+      final directoryPath = _format == RecordingExportFormat.csv
+          ? File(path).parent.path
+          : path;
+      final toasts = ref.read(toastStoreProvider.notifier);
+      ref.successToast(
+        'Saved to $path',
+        actionLabel: 'Open folder',
+        onAction: () async {
+          try {
+            await RecordingService.openFolder(directoryPath);
+          } catch (_) {
+            AppFeedback.push(
+              toasts,
+              'Could not open the export folder.',
+              severity: ToastSeverity.error,
+            );
+          }
+        },
+      );
       Navigator.of(context).pop();
     } catch (error) {
       if (!mounted) return;

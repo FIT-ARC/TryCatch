@@ -23,6 +23,7 @@ class RecordingCard extends ConsumerStatefulWidget {
   final VoidCallback onPlay;
   final VoidCallback onDelete;
   final VoidCallback onTrim;
+  final VoidCallback onAnalyze;
   final VoidCallback onRenamed;
 
   const RecordingCard({
@@ -34,6 +35,7 @@ class RecordingCard extends ConsumerStatefulWidget {
     required this.onPlay,
     required this.onDelete,
     required this.onTrim,
+    required this.onAnalyze,
     required this.onRenamed,
   });
 
@@ -202,6 +204,8 @@ class RecordingCardState extends ConsumerState<RecordingCard> {
                         barrierDismissible: false,
                         builder: (context) => RecordingExportDialog(info: info),
                       );
+                    case 'analyze':
+                      widget.onAnalyze();
                     case 'trim':
                       widget.onTrim();
                     case 'rename':
@@ -233,6 +237,17 @@ class RecordingCardState extends ConsumerState<RecordingCard> {
                         Icon(Icons.download_outlined, size: 16),
                         SizedBox(width: 8),
                         Text('Export'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'analyze',
+                    enabled: !widget.busy,
+                    child: const Row(
+                      children: [
+                        Icon(Icons.timeline, size: 16),
+                        SizedBox(width: 8),
+                        Text('Signal analysis'),
                       ],
                     ),
                   ),

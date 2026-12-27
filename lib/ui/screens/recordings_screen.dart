@@ -159,7 +159,7 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
     }
   }
 
-  Future<void> _play(RecordingInfo recording) async {
+  Future<void> _play(RecordingInfo recording, {bool analysis = false}) async {
     if (_loadingPath != null) return;
     // Opening a replay clears live buffers, so confirm first when a
     // recording is running. The live link is dropped by play() itself —
@@ -207,7 +207,11 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
     if (!context.mounted) return;
     final replay = ref.read(replayProvider);
     if (replay.isActive && replay.errorMsg == null) {
-      // Always show the first layout — no heuristics.
+      if (analysis) {
+        ref.read(appRouterProvider.notifier).go(AppScreen.flightAnalysis);
+        return;
+      }
+      // Open the first workspace for dashboard replay.
       final workspaces =
           ref.read(workspaceProvider).value?.workspaces ?? const [];
       if (workspaces.isNotEmpty) {
@@ -391,6 +395,7 @@ class _RecordingsScreenState extends ConsumerState<RecordingsScreen> {
                             isLoading: cardLoading,
                             busy: _loadingPath != null,
                             onPlay: () => _play(recording),
+                            onAnalyze: () => _play(recording, analysis: true),
                             onDelete: () async {
                               await recording.delete();
                               setState(_reload);

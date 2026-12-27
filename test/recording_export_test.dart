@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serial/serial.dart';
 import 'package:trycatch/services/recording_export.dart';
+import 'package:trycatch/services/signal_topology_svg.dart';
+import 'package:trycatch/core/recorded_links.dart';
 
 void main() {
   test('CSV preserves repeated values and blanks absent cells', () {
@@ -46,6 +48,48 @@ void main() {
     expect(rows[3].skip(1), ['20', '5.0', '1.0', '3.0', '5.0']);
   });
 
+  test('declared links retain zero rate and missing RSSI without traffic', () {
+    const mission = Mission(
+      vehicles: [
+        Vehicle(
+          node: (id: 'rocket', name: 'Rocket', icon: 'rocket', sources: {}),
+        ),
+      ],
+    );
+    final links = recordedLinks(mission, const [
+      MissionPacket(receivedAtMs: 1000),
+      MissionPacket(receivedAtMs: 3500),
+    ]);
+    final samples = links[(from: 'rocket', to: Mission.receiverId)]!;
+    expect(samples.map((sample) => sample.rate), everyElement(0));
+    expect(samples.map((sample) => sample.rssi), everyElement(isNull));
+  });
+
+  test('topology SVG joins RSSI measurements across unmeasured bins', () {
+    const mission = Mission(
+      vehicles: [
+        Vehicle(
+          node: (id: 'rocket', name: 'Rocket', icon: 'rocket', sources: {}),
+        ),
+      ],
+    );
+    final svg = signalTopologySvg(mission, const [
+      MissionPacket(
+        receivedAtMs: 1000,
+        trace: [(from: 'rocket', to: Mission.receiverId, rssiDbm: -80)],
+      ),
+      MissionPacket(
+        receivedAtMs: 5000,
+        trace: [(from: 'rocket', to: Mission.receiverId, rssiDbm: -72)],
+      ),
+    ]);
+    final signal = RegExp(r'<path d="([^"]+)" fill="none" stroke="#1765b1"')
+        .firstMatch(svg)!
+        .group(1)!;
+    expect('M'.allMatches(signal), hasLength(1));
+    expect('L'.allMatches(signal), hasLength(1));
+  });
+
   test('saves CSV and SVGs from a recorded flight', () async {
     final destination = await Directory.systemTemp.createTemp(
       'trycatch-export-',
@@ -81,7 +125,19 @@ void main() {
         .where((file) => file.path.endsWith('.svg'))
         .toList();
     expect(graphs.length, greaterThan(1));
-    for (final graph in graphs) {
+    final topology = graphs.singleWhere(
+      (file) => file.path.endsWith('network-topology.svg'),
+    );
+    final topologySvg = await File(topology.path).readAsString();
+    expect(topologySvg, contains('Network topology'));
+    expect(topologySvg, contains('data-icon="rocket_launch_outlined"'));
+    expect(
+      topologySvg,
+      contains('data-icon="settings_input_antenna_baseline"'),
+    );
+    expect(topologySvg, contains('pkt/s'));
+    expect(topologySvg, contains('dBm'));
+    for (final graph in graphs.where((file) => file != topology)) {
       final svg = await File(graph.path).readAsString();
       expect(svg, startsWith('<svg '));
       expect(svg, contains('Elapsed time (s)'));

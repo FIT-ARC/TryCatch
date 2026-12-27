@@ -78,6 +78,10 @@ class TimeSeriesConfig<T> {
 
   /// Whether to render y-axis tick labels.
   final bool showLeftAxis;
+  final bool showEndTimeLabel;
+  final String Function(double)? leftAxisLabel;
+  final String Function(double)? rightAxisLabel;
+  final String Function(int series, double value)? seriesTooltipValue;
 
   const TimeSeriesConfig({
     required this.unit,
@@ -87,6 +91,10 @@ class TimeSeriesConfig<T> {
     this.yMax,
     this.showLegend = true,
     this.showLeftAxis = true,
+    this.showEndTimeLabel = true,
+    this.leftAxisLabel,
+    this.rightAxisLabel,
+    this.seriesTooltipValue,
   });
 }
 
@@ -122,6 +130,7 @@ LineTouchData chartTouchData({
   required String unit,
   required String Function(double x) formatX,
   required String Function(double y) formatY,
+  String Function(LineBarSpot spot)? formatSpot,
   // Replay only (`false` live): the visual bars (played + dimmed future)
   // sit out of touch and per-series invisible touch bars (transparent
   // series color, appended after the visual bars) carry it instead — one
@@ -138,6 +147,7 @@ LineTouchData chartTouchData({
   bool handleBuiltInTouches = true,
   void Function(FlTouchEvent, LineTouchResponse?)? touchCallback,
 }) {
+  String valueOf(LineBarSpot spot) => formatSpot?.call(spot) ?? formatY(spot.y);
   final suffix = unit.isEmpty ? '' : ' $unit';
   // Bar-role detection is alpha-based on purpose: LineChart runs every
   // frame through an animation tween, so the painter sees lerped *copies*
@@ -213,7 +223,7 @@ LineTouchData chartTouchData({
         for (final i in visible) {
           final label = entries[spots[i].barIndex].$1.toUpperCase();
           if (label.length > labelW) labelW = label.length;
-          final v = formatY(spots[i].y);
+          final v = valueOf(spots[i]);
           if (v.length > valueW) valueW = v.length;
         }
         final visibleSet = visible.toSet();
@@ -226,7 +236,7 @@ LineTouchData chartTouchData({
           }
           final barIndex = spots[i].barIndex;
           final label = entries[barIndex].$1.toUpperCase().padRight(labelW);
-          final value = formatY(spots[i].y).padLeft(valueW);
+          final value = valueOf(spots[i]).padLeft(valueW);
           items.add(
             LineTooltipItem(
               '${!headerShown ? '${formatX(spots[i].x)}\n' : ''}'
@@ -436,6 +446,26 @@ class _TrackSeries extends ChartSeries<_TrackSample> {
 
   @override
   bool hasSample(_TrackSample sample) => sample.track == index;
+}
+
+/// Full-recording charts share the dashboard replay playhead and hover.
+class RecordedTimeSeriesChart<T> extends ConsumerWidget {
+  final TimeSeriesConfig<T> config;
+  final TimeSeries<T> samples;
+
+  const RecordedTimeSeriesChart({
+    super.key,
+    required this.config,
+    required this.samples,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => _TimeSeriesPlot(
+    config: config,
+    history: samples,
+    recorded: samples,
+    replay: ref.watch(replayRenderStateProvider),
+  );
 }
 
 class _TimeSeriesPlot<T> extends ConsumerStatefulWidget {
@@ -916,18 +946,40 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
                         topTitles: const AxisTitles(
                           sideTitles: SideTitles(showTitles: false),
                         ),
-                        rightTitles: const AxisTitles(
-                          sideTitles: SideTitles(showTitles: false),
+                        rightTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: widget.config.rightAxisLabel != null,
+                            reservedSize: widget.config.rightAxisLabel == null
+                                ? 0
+                                : 34,
+                            interval: yInterval,
+                            getTitlesWidget: (value, meta) => SideTitleWidget(
+                              meta: meta,
+                              space: 3,
+                              child: Text(
+                                widget.config.rightAxisLabel?.call(value) ?? '',
+                                style: AppText.mono.copyWith(
+                                  fontSize: 9.5,
+                                  color: AppColors.faint,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                         leftTitles: AxisTitles(
                           sideTitles: SideTitles(
                             showTitles: widget.config.showLeftAxis,
-                            reservedSize: widget.config.showLeftAxis ? 42 : 0,
+                            reservedSize: widget.config.showLeftAxis
+                                ? (widget.config.leftAxisLabel == null
+                                      ? 42
+                                      : 32)
+                                : 0,
                             interval: yInterval,
                             getTitlesWidget: (value, meta) => SideTitleWidget(
                               meta: meta,
                               child: Text(
-                                _formatValue(value),
+                                widget.config.leftAxisLabel?.call(value) ??
+                                    _formatValue(value),
                                 style: AppText.mono.copyWith(
                                   fontSize: 9.5,
                                   color: AppColors.faint,
@@ -941,6 +993,7 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
                             showTitles: true,
                             reservedSize: 18,
                             interval: xInterval,
+                            maxIncluded: widget.config.showEndTimeLabel,
                             getTitlesWidget: (value, meta) => SideTitleWidget(
                               meta: meta,
                               child: Text(
@@ -963,6 +1016,12 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
                             ? formatAxisMinSec(x)
                             : '${x.toStringAsFixed(0)}s',
                         formatY: _formatValue,
+                        formatSpot: widget.config.seriesTooltipValue == null
+                            ? null
+                            : (spot) => widget.config.seriesTooltipValue!(
+                                spot.barIndex % widget.config.series.length,
+                                spot.y,
+                              ),
                         touchBarsOnly: fullFlight,
                         handleBuiltInTouches: !fullFlight,
                         touchCallback: fullFlight ? onReplayTouch : null,

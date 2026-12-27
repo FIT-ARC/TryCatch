@@ -34,14 +34,16 @@ class MissionHealth {
     Mission mission,
     int nowMs, {
     bool includeTrace = true,
+    bool activityOnly = false,
   }) {
     final expected = <HealthProperty>{
-      for (final vehicle in mission.vehicles) ...{
-        for (final property in vehicle.properties)
-          (vehicleId: vehicle.id, property: property),
-        for (final property in vehicle.customProperties)
-          (vehicleId: vehicle.id, property: property.id),
-      },
+      if (!activityOnly)
+        for (final vehicle in mission.vehicles) ...{
+          for (final property in vehicle.properties)
+            (vehicleId: vehicle.id, property: property),
+          for (final property in vehicle.customProperties)
+            (vehicleId: vehicle.id, property: property.id),
+        },
     };
     var dataPackets = 0;
     var start = 0;
@@ -54,14 +56,14 @@ class MissionHealth {
         end = mid;
       }
     }
-    final windowMs = includeTrace ? 10000 : 2000;
+    final windowMs = includeTrace && !activityOnly ? 10000 : 2000;
     for (var i = packets.length - start; i < packets.length; i++) {
       final packet = packets.newest(i);
       final receivedAt = packet.receivedAtMs;
       final age = nowMs - receivedAt;
       if (age > windowMs &&
-          lastDataAt != null &&
-          (!includeTrace || expected.isEmpty)) {
+          (activityOnly ||
+              (lastDataAt != null && (!includeTrace || expected.isEmpty)))) {
         break;
       }
 

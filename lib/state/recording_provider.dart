@@ -57,10 +57,13 @@ abstract final class RecordingService {
 
   /// Opens the recordings folder in the desktop OS file explorer.
   static Future<void> openRecordingsFolder() async {
-    final path = await getRecordingsDirectory();
+    await openFolder(await getRecordingsDirectory());
+  }
+
+  static Future<void> openFolder(String path) async {
     final dir = Directory(path);
     if (!await dir.exists()) {
-      await dir.create(recursive: true);
+      throw FileSystemException('Folder does not exist', path);
     }
 
     if (Platform.isWindows) {

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serial/serial.dart';
 
 import '../../core/mission_health.dart';
+import '../../core/signal_topology.dart';
 import '../../foundation/time/time_series.dart';
 import '../../state/connector_provider.dart';
 import '../../state/mission_store.dart';
@@ -69,7 +70,7 @@ class _MonitorScreenState extends ConsumerState<MonitorScreen> {
                   child: AppCard(
                     title: 'Network visualization',
                     fillChild: true,
-                    child: _Topology(
+                    child: NetworkTopology(
                       mission: mission,
                       health: health,
                       nowMs: nowMs,
@@ -109,22 +110,54 @@ class _MonitorScreenState extends ConsumerState<MonitorScreen> {
 double _activityStrength(int nowMs, int? lastSeenMs) =>
     lastSeenMs == null ? 0 : (1 - (nowMs - lastSeenMs) / 2000).clamp(0.0, 1.0);
 
-class _Topology extends StatelessWidget {
+class NetworkTopology extends StatefulWidget {
   final Mission mission;
   final MissionHealth health;
   final int nowMs;
 
-  const _Topology({
+  final Map<HealthEdge, Widget> edgeCharts;
+
+  const NetworkTopology({
+    super.key,
+    this.edgeCharts = const {},
     required this.mission,
     required this.health,
     required this.nowMs,
   });
 
   @override
+  State<NetworkTopology> createState() => _NetworkTopologyState();
+}
+
+class _NetworkTopologyState extends State<NetworkTopology> {
+  _TopologyLinks? _chartPainter;
+  Size? _chartViewport;
+  final _edgeActivity = ValueNotifier<Map<HealthEdge, EdgeHealth>>({});
+
+  @override
+  void didUpdateWidget(NetworkTopology oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mission != widget.mission ||
+        oldWidget.edgeCharts != widget.edgeCharts) {
+      _chartPainter = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _edgeActivity.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final NetworkTopology(:mission, :health, :edgeCharts, :nowMs) = widget;
     final nodes = {for (final node in mission.nodes) node.id: node};
     for (final id in {
-      for (final edge in health.edges.keys) ...[edge.from, edge.to],
+      for (final edge in {...health.edges.keys, ...edgeCharts.keys}) ...[
+        edge.from,
+        edge.to,
+      ],
     }) {
       nodes.putIfAbsent(
         id,
@@ -133,16 +166,19 @@ class _Topology extends StatelessWidget {
           name: id,
           icon: 'antenna',
           sources: {
-            for (final edge in health.edges.keys)
+            for (final edge in {...health.edges.keys, ...edgeCharts.keys})
               if (edge.to == id) edge.from,
           },
         ),
       );
     }
     final paths = <HealthEdge>{
-      for (final node in nodes.values)
-        for (final source in node.sources) (from: source, to: node.id),
-      ...health.edges.keys,
+      if (edgeCharts.isEmpty) ...[
+        for (final node in nodes.values)
+          for (final source in node.sources) (from: source, to: node.id),
+        ...health.edges.keys,
+      ],
+      ...edgeCharts.keys,
     };
     final columns = <List<String>>[
       [for (final vehicle in mission.vehicles) vehicle.id],
@@ -169,37 +205,81 @@ class _Topology extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final height = constraints.maxHeight;
-        final positions = <String, Offset>{};
-        for (var x = 0; x < columns.length; x++) {
-          final column = columns[x];
-          for (var y = 0; y < column.length; y++) {
-            positions[column[y]] = Offset(
-              width * (0.12 + 0.76 * x / (columns.length - 1)),
-              height * (y + 1) / (column.length + 1),
+        final viewport = Size(constraints.maxWidth, constraints.maxHeight);
+        final _TopologyLinks links;
+        if (edgeCharts.isEmpty) {
+          links = _TopologyLinks(
+            {
+              for (final (x, column) in columns.indexed)
+                for (final (y, node) in column.indexed)
+                  node: Offset(
+                    viewport.width * (0.12 + 0.76 * x / (columns.length - 1)),
+                    viewport.height * (y + 1) / (column.length + 1),
+                  ),
+            },
+            paths,
+            health.edges,
+            viewport,
+            false,
+          );
+        } else {
+          if (_chartPainter == null || _chartViewport != viewport) {
+            final layout = layoutChartEdges(
+              nodes.keys,
+              edgeCharts.keys,
+              viewport,
             );
+            _chartPainter = _TopologyLinks(
+              layout.positions,
+              paths,
+              const {},
+              layout.size,
+              true,
+              activity: _edgeActivity,
+            )..chartRects = layout.charts;
+            _chartViewport = viewport;
+          }
+          links = _chartPainter!;
+          final previous = _edgeActivity.value;
+          if (links.paths.any(
+            (edge) =>
+                (previous[edge]?.packets ?? 0).clamp(0, 4) !=
+                (health.edges[edge]?.packets ?? 0).clamp(0, 4),
+          )) {
+            _edgeActivity.value = health.edges;
           }
         }
-
-        final links = _TopologyLinks(
-          positions,
-          paths,
-          health.edges,
-          Size(width, height),
-        );
-        return Stack(
+        final graph = Stack(
           children: [
-            Positioned.fill(child: CustomPaint(painter: links)),
-            for (final entry in positions.entries)
+            Positioned.fill(
+              child: RepaintBoundary(child: CustomPaint(painter: links)),
+            ),
+            for (final entry in links.positions.entries)
               _positionNode(
                 entry.value,
                 nodes[entry.key]!,
                 links,
                 _activityStrength(nowMs, health.nodeActivity[entry.key]),
               ),
+            for (final entry in links.chartRects.entries)
+              Positioned.fromRect(
+                key: ValueKey(entry.key),
+                rect: entry.value,
+                child: RepaintBoundary(child: edgeCharts[entry.key]!),
+              ),
           ],
         );
+        Widget surface = SizedBox.fromSize(size: links.size, child: graph);
+        if (links.size.width > viewport.width) {
+          surface = SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: surface,
+          );
+        }
+        if (links.size.height > viewport.height) {
+          surface = SingleChildScrollView(child: surface);
+        }
+        return surface;
       },
     );
   }
@@ -293,7 +373,18 @@ class _TopologyLinks extends CustomPainter {
 
   final Size size;
 
-  _TopologyLinks(this.positions, this.paths, this.stats, this.size);
+  final bool showCharts;
+  final ValueNotifier<Map<HealthEdge, EdgeHealth>>? activity;
+  Map<HealthEdge, Rect> chartRects = const {};
+
+  _TopologyLinks(
+    this.positions,
+    this.paths,
+    this.stats,
+    this.size,
+    this.showCharts, {
+    this.activity,
+  }) : super(repaint: activity);
 
   late final _nodeBounds = {
     for (final entry in positions.entries)
@@ -495,6 +586,76 @@ class _TopologyLinks extends CustomPainter {
         );
   }
 
+  late final _chartRoutes = {
+    for (final entry in chartRects.entries)
+      entry.key: _routeChartLink(entry.key, entry.value),
+  };
+
+  ({List<Rect> obstacles, List<Offset> incoming, List<Offset> outgoing})
+  _routeChartLink(HealthEdge edge, Rect chart) {
+    final from = positions[edge.from]!;
+    final to = positions[edge.to]!;
+    final obstacles = [
+      for (final entry in _nodeBounds.entries)
+        if (entry.key != edge.from && entry.key != edge.to) entry.value,
+      for (final entry in chartRects.entries)
+        if (entry.key != edge) entry.value.inflate(4),
+      chart.deflate(1),
+    ];
+    final forward = from.dx <= to.dx;
+    final entry = Offset(forward ? chart.left : chart.right, chart.center.dy);
+    final exit = Offset(forward ? chart.right : chart.left, chart.center.dy);
+    return (
+      obstacles: obstacles,
+      incoming: routeChartSegment(from, entry, obstacles),
+      outgoing: routeChartSegment(exit, to, obstacles),
+    );
+  }
+
+  void _paintChartLink(Canvas canvas, HealthEdge edge, Paint paint) {
+    final (:obstacles, :incoming, :outgoing) = _chartRoutes[edge]!;
+    void draw(List<Offset> points, {double trim = 0}) {
+      while (points.length > 2) {
+        final length = (points.last - points[points.length - 2]).distance;
+        if (length >= trim) break;
+        trim -= length;
+        points.removeLast();
+      }
+      if (points.length < 2) return;
+      final direction = points.last - points[points.length - 2];
+      if (direction.distance == 0) return;
+      final unit = direction / direction.distance;
+      final tip = points.last - unit * trim.clamp(0.0, direction.distance);
+      for (var i = 1; i < points.length - 1; i++) {
+        canvas.drawLine(points[i - 1], points[i], paint);
+      }
+      canvas.drawLine(points[points.length - 2], tip, paint);
+      final normal = Offset(-unit.dy, unit.dx);
+      canvas.drawPath(
+        Path()
+          ..moveTo(tip.dx, tip.dy)
+          ..lineTo(
+            tip.dx - unit.dx * 8 + normal.dx * 4,
+            tip.dy - unit.dy * 8 + normal.dy * 4,
+          )
+          ..lineTo(
+            tip.dx - unit.dx * 8 - normal.dx * 4,
+            tip.dy - unit.dy * 8 - normal.dy * 4,
+          )
+          ..close(),
+        paint,
+      );
+    }
+
+    canvas.save();
+    for (final obstacle in obstacles) {
+      canvas.clipRect(obstacle, clipOp: ClipOp.difference);
+    }
+    draw(incoming);
+    draw([...outgoing], trim: 16);
+    canvas.restore();
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final occupied = [..._nodeBounds.values];
@@ -505,7 +666,7 @@ class _TopologyLinks extends CustomPainter {
       final end = link.arrowTip;
       final arrowDirection = link.arrowDirection;
       final arrowNormal = Offset(-arrowDirection.dy, arrowDirection.dx);
-      final metrics = stats[link.edge];
+      final metrics = (activity?.value ?? stats)[link.edge];
       final rate = metrics?.packetsPerSecond ?? 0;
       final signal = metrics?.rssi;
       final intensity = (rate / 2).clamp(0.0, 1.0);
@@ -517,6 +678,10 @@ class _TopologyLinks extends CustomPainter {
       final paint = Paint()
         ..color = color
         ..strokeWidth = 1.4;
+      if (chartRects.containsKey(link.edge)) {
+        _paintChartLink(canvas, link.edge, paint);
+        continue;
+      }
       canvas.save();
       for (final obstacle in link.obstacles) {
         canvas.clipRect(obstacle, clipOp: ClipOp.difference);
@@ -538,6 +703,7 @@ class _TopologyLinks extends CustomPainter {
       canvas.drawPath(arrow, paint);
       canvas.restore();
 
+      if (showCharts) continue;
       final label = TextPainter(
         textDirection: TextDirection.ltr,
         text: TextSpan(

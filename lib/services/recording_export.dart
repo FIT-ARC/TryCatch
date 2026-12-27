@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:serial/serial.dart';
 
 import 'recording_repository.dart';
+import 'signal_topology_svg.dart';
 
 enum RecordingExportFormat { csv, graphs }
 
@@ -50,6 +51,10 @@ abstract final class RecordingExport {
           await File('${folder.path}$separator${index + 1}-$slug.svg')
               .writeAsString(_svg(graph.key, graph.value, durationMs / 1000));
         }
+        await File('${folder.path}${separator}network-topology.svg')
+            .writeAsString(
+              signalTopologySvg(data.connector.mission, data.packets),
+            );
         return folder.path;
       } catch (_) {
         await folder.delete(recursive: true);

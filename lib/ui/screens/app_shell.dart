@@ -1,3 +1,5 @@
+import 'flight_analysis_screen.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -127,11 +129,12 @@ class AppShell extends ConsumerWidget {
                 // a dark-mode flip (AppColors resolves dynamically).
                 TopBar(),
                 Expanded(
-                  child: switch (screen.index) {
-                    0 => DashboardScreen(),
-                    1 => RecordingsScreen(),
-                    2 => MonitorScreen(),
-                    _ => SettingsScreen(),
+                  child: switch (screen) {
+                    AppScreen.dashboard => DashboardScreen(),
+                    AppScreen.flights => RecordingsScreen(),
+                    AppScreen.monitor => MonitorScreen(),
+                    AppScreen.settings => SettingsScreen(),
+                    AppScreen.flightAnalysis => FlightAnalysisScreen(),
                   },
                 ),
               ],
