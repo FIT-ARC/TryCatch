@@ -114,6 +114,8 @@ class CustomValueTile extends ConsumerWidget {
           .unit;
       readouts.add((
         vehicle: vehicle,
+        fields: const {},
+        sampleMs: samples.lastOrNull?.receivedAtMs,
         value: samples.isEmpty
             ? null
             : '${samples.last.value}${unit.isEmpty ? '' : ' $unit'}',

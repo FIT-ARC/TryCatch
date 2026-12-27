@@ -37,16 +37,23 @@ class MaxAltitudeTile extends ConsumerWidget {
         }
       }
       if (altitude != null && vehicle.id == primaryId) {
-        altitude = ref.watch(
+        final sessionPeak = ref.watch(
           telemetryStoreProvider.select((state) => state.maxAltitude),
         );
+        altitude = sessionPeak;
       }
       readouts.add((
         vehicle: vehicle,
+        fields: const {},
+        sampleMs: null,
         value: altitude == null ? null : formatAltitudeM(altitude),
       ));
     }
     if (readouts.isEmpty) return connector.unsupportedPlaceholder(field)!;
-    return VehicleValues(readouts: readouts, color: AppColors.seriesAltitude);
+    return VehicleValues(
+      readouts: readouts,
+      color: AppColors.seriesAltitude,
+      showTooltip: false,
+    );
   }
 }

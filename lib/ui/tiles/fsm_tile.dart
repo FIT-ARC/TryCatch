@@ -4,6 +4,8 @@ import '../../state/connector_provider.dart';
 
 import 'dart:async';
 
+import 'shared/vehicle_data_tooltip.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:serial/serial.dart';
@@ -149,6 +151,12 @@ class _FsmWidgetState extends ConsumerState<FsmTile> {
       );
     }
 
+    Widget stateTooltip(Widget child) => VehicleDataTooltip(
+      vehicle: connector.mission.vehicles.first,
+      fields: const {TelemetryField.fsm},
+      child: child,
+    );
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = (constraints.maxWidth / 108).floor().clamp(2, 4);
@@ -167,34 +175,36 @@ class _FsmWidgetState extends ConsumerState<FsmTile> {
         // line so nothing can overflow.
         if (constraints.maxHeight.isFinite &&
             constraints.maxHeight < chipsH + progressH + 64) {
-          return Center(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    current.label.toUpperCase(),
-                    style: AppText.mono.copyWith(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.5,
-                      color: color,
-                    ),
-                  ),
-                  if (timeInState.isNotEmpty) ...[
-                    const SizedBox(width: 10),
+          return stateTooltip(
+            Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
-                      timeInState,
+                      current.label.toUpperCase(),
                       style: AppText.mono.copyWith(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.mutedForeground,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.5,
+                        color: color,
                       ),
                     ),
+                    if (timeInState.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      Text(
+                        timeInState,
+                        style: AppText.mono.copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.mutedForeground,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           );
@@ -208,16 +218,18 @@ class _FsmWidgetState extends ConsumerState<FsmTile> {
             // The current state fills everything the grid doesn't need,
             // centred both ways.
             Expanded(
-              child: Center(
-                child: CenteredValue(
-                  value: current.label.toUpperCase(),
-                  valueColor: color,
-                  valueSize: 40,
-                  letterSpacing: 0.5,
-                  fit: BoxFit.scaleDown,
-                  sublabel: timeInState,
-                  sublabelSize: 12,
-                  sublabelGap: 6,
+              child: stateTooltip(
+                Center(
+                  child: CenteredValue(
+                    value: current.label.toUpperCase(),
+                    valueColor: color,
+                    valueSize: 40,
+                    letterSpacing: 0.5,
+                    fit: BoxFit.scaleDown,
+                    sublabel: timeInState,
+                    sublabelSize: 12,
+                    sublabelGap: 6,
+                  ),
                 ),
               ),
             ),

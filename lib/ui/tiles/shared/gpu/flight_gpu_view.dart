@@ -8,13 +8,14 @@ import '../../../../foundation/async_gate.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_scene/scene.dart' as fs;
-import 'package:serial/serial.dart' show VehicleModel;
+import 'package:serial/serial.dart' show TelemetryField, Vehicle, VehicleModel;
 import 'package:vector_math/vector_math.dart' as vm;
 import 'package:vector_math/vector_math_64.dart' as vm64;
 
 import '../../../../theme/app_colors.dart';
 import '../flight_3d_common.dart';
 import '../flight_vehicle_tracks.dart';
+import '../vehicle_data_tooltip.dart';
 import '../rocket_mesh.dart' show RocketMesh;
 import '../satellite_ground.dart';
 import '../tile_io.dart' show satelliteAttribution;
@@ -70,6 +71,7 @@ class FlightGpuView extends StatefulWidget {
   final FlightLens lens;
   final int? primaryColorArgb;
   final List<FlightVehicleTrack> vehicleTracks;
+  final List<Vehicle> vehicles;
 
   /// Satellite drape, when imagery is loaded. Null renders the plain grid.
   final SatelliteTerrain? terrain;
@@ -86,6 +88,7 @@ class FlightGpuView extends StatefulWidget {
     required this.lens,
     this.primaryColorArgb,
     this.vehicleTracks = const [],
+    this.vehicles = const [],
     this.terrain,
     this.meshes,
     this.anchor,
@@ -109,6 +112,7 @@ class _FlightGpuViewState extends State<FlightGpuView> {
         lens: widget.lens,
         primaryColorArgb: widget.primaryColorArgb,
         vehicleTracks: widget.vehicleTracks,
+        vehicles: widget.vehicles,
         terrain: widget.terrain,
         meshes: widget.meshes,
         anchor: widget.anchor,
@@ -126,6 +130,7 @@ class _EngineFlightGpuView extends StatefulWidget {
   final FlightLens lens;
   final int? primaryColorArgb;
   final List<FlightVehicleTrack> vehicleTracks;
+  final List<Vehicle> vehicles;
   final SatelliteTerrain? terrain;
   final TerrainMeshSet? meshes;
   final FlightAnchor? anchor;
@@ -137,6 +142,7 @@ class _EngineFlightGpuView extends StatefulWidget {
     required this.lens,
     this.primaryColorArgb,
     this.vehicleTracks = const [],
+    this.vehicles = const [],
     this.terrain,
     this.meshes,
     this.anchor,
@@ -970,6 +976,19 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
           children: children,
         );
 
+        final projection = vm64.Matrix4.fromList(
+          (engineCamera.getViewTransform(fs.Size2D(size.width, size.height)) *
+                  _mirrorTransform)
+              .storage
+              .toList(),
+        );
+        final positions = {
+          if (widget.showAirframe && widget.vehicles.isNotEmpty)
+            widget.vehicles.first.id: meshAnchor,
+          for (final track in widget.vehicleTracks)
+            track.vehicleId: track.points.last,
+        };
+
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -982,14 +1001,7 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
                     (engineCamera.getViewMatrix() * _mirrorTransform).storage
                         .toList(),
                   ),
-                  projection: vm64.Matrix4.fromList(
-                    (engineCamera.getViewTransform(
-                              fs.Size2D(size.width, size.height),
-                            ) *
-                            _mirrorTransform)
-                        .storage
-                        .toList(),
-                  ),
+                  projection: projection,
                   anchor: meshAnchor,
                   under: display.under,
                   satTerrain: hasTerrain,
@@ -997,6 +1009,23 @@ class _EngineFlightGpuViewState extends State<_EngineFlightGpuView> {
                 ),
               ),
             ),
+            for (final vehicle in widget.vehicles)
+              if (positions[vehicle.id] case final position?)
+                if (projectToScreen(position, projection, size)
+                    case final point? when (Offset.zero & size).contains(point))
+                  Positioned(
+                    key: ValueKey(vehicle.id),
+                    left: point.dx - 12,
+                    top: point.dy - 12,
+                    child: VehicleDataTooltip(
+                      vehicle: vehicle,
+                      fields: const {TelemetryField.gpsPosition},
+                      child: const MouseRegion(
+                        hitTestBehavior: HitTestBehavior.opaque,
+                        child: SizedBox.square(dimension: 24),
+                      ),
+                    ),
+                  ),
           ],
         );
       },

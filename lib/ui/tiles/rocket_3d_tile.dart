@@ -8,6 +8,7 @@ import '../../state/replay_controller.dart';
 import '../../state/vehicle_frames_provider.dart';
 import '../components/waiting_for_data.dart';
 import './shared/flight_3d_common.dart';
+import './shared/vehicle_data_tooltip.dart';
 import './shared/gpu/rocket_gpu_view.dart';
 import './shared/orbit_camera.dart';
 import './shared/orbit_gestures.dart';
@@ -114,7 +115,15 @@ class _Rocket3dWidgetState extends ConsumerState<Rocket3dTile>
   }) {
     final latest = ref.watch(vehicleFramesProvider(vehicle.id)).lastOrNull;
     if (latest == null || !latest.hasValue(TelemetryField.attitude)) {
-      return const Center(child: WaitingForData());
+      return RocketGpuView(
+        pitchDeg: 0,
+        yawDeg: 0,
+        rollDeg: 0,
+        showCompass: showCompass,
+        cameraAzimuthDeg: camera.azimuthDeg,
+        cameraElevationDeg: camera.elevationDeg,
+        placeholder: const Center(child: WaitingForData()),
+      );
     }
     final airframe = vehicle.stateForId(latest.fsmStateId);
     final primary = ref
@@ -140,17 +149,21 @@ class _Rocket3dWidgetState extends ConsumerState<Rocket3dTile>
       positionMsOverride: position,
     );
 
-    return RocketGpuView(
-      showCompass: showCompass,
-      pitchDeg: attitude.pitchDeg,
-      yawDeg: attitude.yawDeg,
-      rollDeg: attitude.rollDeg,
-      cameraAzimuthDeg: camera.azimuthDeg,
-      cameraElevationDeg: camera.elevationDeg,
-      showNoseCone: airframe?.hasNosecone ?? true,
-      showParachute: airframe?.showsParachute ?? false,
-      satellite: vehicle.model == VehicleModel.satellite,
-      zoom: _zoom,
+    return VehicleDataTooltip(
+      vehicle: vehicle,
+      fields: const {TelemetryField.attitude},
+      child: RocketGpuView(
+        showCompass: showCompass,
+        pitchDeg: attitude.pitchDeg,
+        yawDeg: attitude.yawDeg,
+        rollDeg: attitude.rollDeg,
+        cameraAzimuthDeg: camera.azimuthDeg,
+        cameraElevationDeg: camera.elevationDeg,
+        showNoseCone: airframe?.hasNosecone ?? true,
+        showParachute: airframe?.showsParachute ?? false,
+        satellite: vehicle.model == VehicleModel.satellite,
+        zoom: _zoom,
+      ),
     );
   }
 }

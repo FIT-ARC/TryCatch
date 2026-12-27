@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:serial/serial.dart';
 
+import 'shared/vehicle_data_tooltip.dart';
+
 import '../../core/format.dart';
 import '../../state/replay_controller.dart';
 import '../../state/telemetry_store.dart';
@@ -50,7 +52,13 @@ class StatsTile extends ConsumerWidget {
         ),
     ];
     if (panels.length == 1) {
-      return _readout(panels.single.frame, site, replaying);
+      return _readout(
+        panels.single.frame,
+        site,
+        replaying,
+        vehicle: panels.single.vehicle,
+        showVehicle: false,
+      );
     }
     return Row(
       children: [
@@ -71,7 +79,8 @@ class StatsTile extends ConsumerWidget {
     TelemetryFrame? latest,
     LaunchSite? site,
     bool replaying, {
-    Vehicle? vehicle,
+    required Vehicle vehicle,
+    bool showVehicle = true,
   }) {
     if (latest == null || !latest.hasValue(TelemetryField.gpsPosition)) {
       return Center(child: WaitingForData());
@@ -97,31 +106,35 @@ class StatsTile extends ConsumerWidget {
 
     final fix = latest.gpsHasFix ? 'Fix' : 'No fix';
 
-    return PositionReadout(
-      vehicleName: vehicle?.node.name,
-      vehicleColor: vehicle == null ? null : Color(vehicle.colorArgb),
-      coords: latest.gpsHasFix
-          ? formatLatLon(latest.latitude, latest.longitude)
-          : '—',
-      copyText: latest.gpsHasFix
-          ? formatLatLonPlain(latest.latitude, latest.longitude)
-          : null,
-      qrLatitude: latest.gpsHasFix ? latest.latitude : null,
-      qrLongitude: latest.gpsHasFix ? latest.longitude : null,
-      qrTitle: 'GPS position',
-      details: [
-        (
-          text: 'Altitude ${formatAltitudeM(latest.baroAltitude)}',
-          tooltip: null,
-        ),
-        if (drift != null)
+    return VehicleDataTooltip(
+      vehicle: vehicle,
+      fields: const {TelemetryField.gpsPosition},
+      child: PositionReadout(
+        vehicleName: showVehicle ? vehicle.node.name : null,
+        vehicleColor: showVehicle ? Color(vehicle.colorArgb) : null,
+        coords: latest.gpsHasFix
+            ? formatLatLon(latest.latitude, latest.longitude)
+            : '—',
+        copyText: latest.gpsHasFix
+            ? formatLatLonPlain(latest.latitude, latest.longitude)
+            : null,
+        qrLatitude: latest.gpsHasFix ? latest.latitude : null,
+        qrLongitude: latest.gpsHasFix ? latest.longitude : null,
+        qrTitle: 'GPS position',
+        details: [
           (
-            text: 'Drift ${formatDistanceM(drift)}',
-            tooltip: 'Horizontal distance from the launch site',
+            text: 'Altitude ${formatAltitudeM(latest.baroAltitude)}',
+            tooltip: null,
           ),
-      ],
-      footerColor: linkStale ? AppColors.warning : null,
-      footer: (text: linkStale ? '$fix · Stale' : fix, tooltip: null),
+          if (drift != null)
+            (
+              text: 'Drift ${formatDistanceM(drift)}',
+              tooltip: 'Horizontal distance from the launch site',
+            ),
+        ],
+        footerColor: linkStale ? AppColors.warning : null,
+        footer: (text: linkStale ? '$fix · Stale' : fix, tooltip: null),
+      ),
     );
   }
 }

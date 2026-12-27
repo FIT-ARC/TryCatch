@@ -128,12 +128,7 @@ class _EventsTileState extends ConsumerState<EventsTile> {
         final time = replaying
             ? 'at ${formatMinSec(event.positionMs)}'
             : formatAgoMs(nowMs - event.receivedAtMs);
-        return _EventRow(
-          event: event,
-          time: time,
-          replaying: replaying,
-          vehicleName: event.vehicleName,
-        );
+        return _EventRow(event: event, time: time, replaying: replaying);
       },
     );
   }
@@ -145,17 +140,16 @@ class _EventRow extends ConsumerWidget {
   final FlightEvent event;
   final String time;
   final bool replaying;
-  final String? vehicleName;
 
   const _EventRow({
     required this.event,
     required this.time,
     required this.replaying,
-    this.vehicleName,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final vehicleName = event.vehicleName;
     final content = Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
       child: Row(
@@ -203,16 +197,12 @@ class _EventRow extends ConsumerWidget {
     );
     if (!replaying) return content;
     final isLoading = ref.watch(replayProvider.select((s) => s.isLoading));
-    return Tooltip(
-      message:
-          '${event.label} at ${formatMinSec(event.positionMs)} — tap to seek',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: isLoading
-            ? null
-            : () => ref.read(replayProvider.notifier).seek(event.positionMs),
-        child: MouseRegion(cursor: SystemMouseCursors.click, child: content),
-      ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: isLoading
+          ? null
+          : () => ref.read(replayProvider.notifier).seek(event.positionMs),
+      child: MouseRegion(cursor: SystemMouseCursors.click, child: content),
     );
   }
 }

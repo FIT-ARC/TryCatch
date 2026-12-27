@@ -199,48 +199,43 @@ class _Cell extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Text(
-          label.toUpperCase(),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: AppText.microLabel.copyWith(
-            fontSize: 10.5,
-            letterSpacing: 1.2,
-          ),
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.center,
+    children: [
+      Text(
+        label.toUpperCase(),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: AppText.microLabel.copyWith(fontSize: 10.5, letterSpacing: 1.2),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: AppText.mono.copyWith(
+          fontSize: 18,
+          fontWeight: FontWeight.w800,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          color: color,
         ),
-        const SizedBox(height: 4),
+      ),
+      if (sub != null)
         Text(
-          value,
+          sub!,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: AppText.mono.copyWith(
-            fontSize: 18,
-            fontWeight: FontWeight.w800,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
             fontFeatures: const [FontFeature.tabularFigures()],
-            color: color,
+            color: AppColors.mutedForeground,
           ),
         ),
-        if (sub != null)
-          Text(
-            sub!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: AppText.mono.copyWith(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: AppColors.mutedForeground,
-            ),
-          ),
-      ],
-    );
-  }
+    ],
+  );
 }

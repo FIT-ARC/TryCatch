@@ -77,7 +77,10 @@
 ## 6. Tiles: one contract (migrating)
 
 * Every tile: `ConnectorGate` -> `WaitingForData` -> content.
-  No custom "no data" text, no missing empty state.
+  Use a hint only when the tile has a specific next step.
+* Vehicle readouts use `VehicleDataTooltip` and charts extend their point
+  tooltips with the vehicle name. Live freshness labels use the same wording
+  as Data staleness. Omit age from replay, charts, logs, and flight summaries.
 * Watch narrowly: `select(positionMs/isActive)` for ticker fields
   (see `map_tile.dart`, `events_tile.dart`). No full
   `watch(telemetryStoreProvider)` in new tiles.

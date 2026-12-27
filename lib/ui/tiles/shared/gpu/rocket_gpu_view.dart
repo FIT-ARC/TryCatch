@@ -27,6 +27,7 @@ class RocketGpuView extends StatefulWidget {
   final bool satellite;
   final bool showCompass;
   final double zoom;
+  final Widget? placeholder;
 
   const RocketGpuView({
     super.key,
@@ -40,7 +41,51 @@ class RocketGpuView extends StatefulWidget {
     this.satellite = false,
     this.showCompass = true,
     this.zoom = 1.0,
+    this.placeholder,
   });
+
+  /// Builds the engine camera (mirrored, see `_attitudeTransform`) plus the
+  /// standard GL view of the unmirrored camera for the compass painter, so
+  /// the gizmo matches the rendered frame.
+  ({fs.PerspectiveCamera camera, vm64.Matrix4 compassView}) _cameraSetup() {
+    final framing = satellite
+        ? (target: vm64.Vector3.zero(), distance: 3.2)
+        : rocketFramingGpu(
+            showNoseCone: showNoseCone,
+            showParachute: showParachute,
+          );
+    final azimuth = cameraAzimuthDeg * math.pi / 180;
+    final elevation = cameraElevationDeg * math.pi / 180;
+    final camDir = vm64.Vector3(
+      math.cos(elevation) * math.sin(azimuth),
+      math.sin(elevation),
+      math.cos(elevation) * math.cos(azimuth),
+    );
+    final cameraZoom = zoom.isFinite ? zoom.clamp(0.25, 4.0) : 1.0;
+    final eye =
+        vm64.Vector3(framing.target.x, framing.target.y, framing.target.z) +
+        camDir.scaled(framing.distance / cameraZoom);
+    final target = vm64.Vector3(
+      framing.target.x,
+      framing.target.y,
+      framing.target.z,
+    );
+    final camera = fs.PerspectiveCamera(
+      fovRadiansY: rocketGpuFovY,
+      // The scene content is mirrored through the x=0 plane (see
+      // `_attitudeTransform`), so the camera renders from its mirror image;
+      // the pair cancels the engine's horizontal mirror.
+      position: vm.Vector3(-eye.x, eye.y, eye.z),
+      target: vm.Vector3(target.x, target.y, target.z),
+      fovNear: 0.1,
+      fovFar: 20.0,
+    );
+    final mirror = vm.Matrix4.identity()..scaleByDouble(-1, 1, 1, 1);
+    final compassView = vm64.Matrix4.fromList(
+      (camera.getViewMatrix() * mirror).storage.toList(),
+    );
+    return (camera: camera, compassView: compassView);
+  }
 
   @override
   State<RocketGpuView> createState() => _RocketGpuViewState();
@@ -71,8 +116,20 @@ class _RocketGpuViewState extends State<RocketGpuView> {
   Widget build(BuildContext context) {
     // Geometry/material constructors touch the base shader library, so mount
     // the engine subtree only once the static resources are loaded.
-    return SceneGate(
-      builder: (context) => _EngineRocketGpuView(widget: widget),
+    final setup = widget._cameraSetup();
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.placeholder ??
+            SceneGate(
+              builder: (context) =>
+                  _EngineRocketGpuView(widget: widget, camera: setup.camera),
+            ),
+        if (widget.showCompass)
+          IgnorePointer(
+            child: CustomPaint(painter: _CompassPainter(setup.compassView)),
+          ),
+      ],
     );
   }
 }
@@ -82,7 +139,9 @@ class _RocketGpuViewState extends State<RocketGpuView> {
 class _EngineRocketGpuView extends StatefulWidget {
   final RocketGpuView widget;
 
-  const _EngineRocketGpuView({required this.widget});
+  final fs.PerspectiveCamera camera;
+
+  const _EngineRocketGpuView({required this.widget, required this.camera});
 
   @override
   State<_EngineRocketGpuView> createState() => _EngineRocketGpuViewState();
@@ -188,81 +247,21 @@ class _EngineRocketGpuViewState extends State<_EngineRocketGpuView> {
     return vm.Matrix4.fromList((mirror * (mount * scale)).storage);
   }
 
-  /// Builds the engine camera (mirrored, see `_attitudeTransform`) plus the
-  /// standard GL view of the unmirrored camera for the compass painter, so
-  /// the gizmo matches the rendered frame.
-  ({fs.PerspectiveCamera camera, vm64.Matrix4 compassView}) _cameraSetup() {
-    final framing = widget.widget.satellite
-        ? (target: vm64.Vector3.zero(), distance: 3.2)
-        : rocketFramingGpu(
-            showNoseCone: widget.widget.showNoseCone,
-            showParachute: widget.widget.showParachute,
-            scale: _modelScale,
-          );
-    final azimuth = widget.widget.cameraAzimuthDeg * math.pi / 180;
-    final elevation = widget.widget.cameraElevationDeg * math.pi / 180;
-    final camDir = vm64.Vector3(
-      math.cos(elevation) * math.sin(azimuth),
-      math.sin(elevation),
-      math.cos(elevation) * math.cos(azimuth),
-    );
-    final zoom = widget.widget.zoom.isFinite
-        ? widget.widget.zoom.clamp(0.25, 4.0)
-        : 1.0;
-    final eye =
-        vm64.Vector3(framing.target.x, framing.target.y, framing.target.z) +
-        camDir.scaled(framing.distance / zoom);
-    final target = vm64.Vector3(
-      framing.target.x,
-      framing.target.y,
-      framing.target.z,
-    );
-    final camera = fs.PerspectiveCamera(
-      fovRadiansY: rocketGpuFovY,
-      // The scene content is mirrored through the x=0 plane (see
-      // `_attitudeTransform`), so the camera renders from its mirror image;
-      // the pair cancels the engine's horizontal mirror.
-      position: vm.Vector3(-eye.x, eye.y, eye.z),
-      target: vm.Vector3(target.x, target.y, target.z),
-      fovNear: 0.1,
-      fovFar: 20.0,
-    );
-    final mirror = vm.Matrix4.identity()..scaleByDouble(-1, 1, 1, 1);
-    final compassView = vm64.Matrix4.fromList(
-      (camera.getViewMatrix() * mirror).storage.toList(),
-    );
-    return (camera: camera, compassView: compassView);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final setup = _cameraSetup();
-    return Stack(
-      fit: StackFit.expand,
+    return fs.SceneView(
+      _engineScene,
+      autoTick: false,
+      camera: widget.camera,
       children: [
-        fs.SceneView(
-          _engineScene,
-          autoTick: false,
-          camera: setup.camera,
-          children: [
-            fs.SceneNode(
-              transform: _attitudeTransform(),
-              children: [
-                fs.SceneMesh(geometry: _airframe!, material: _material),
-              ],
-            ),
-            if (_chute != null)
-              fs.SceneNode(
-                transform: _chuteTransform(),
-                children: [
-                  fs.SceneMesh(geometry: _chute!, material: _material),
-                ],
-              ),
-          ],
+        fs.SceneNode(
+          transform: _attitudeTransform(),
+          children: [fs.SceneMesh(geometry: _airframe!, material: _material)],
         ),
-        if (widget.widget.showCompass)
-          IgnorePointer(
-            child: CustomPaint(painter: _CompassPainter(setup.compassView)),
+        if (_chute != null)
+          fs.SceneNode(
+            transform: _chuteTransform(),
+            children: [fs.SceneMesh(geometry: _chute!, material: _material)],
           ),
       ],
     );

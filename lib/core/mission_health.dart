@@ -107,3 +107,12 @@ class MissionHealth {
     dataPacketsPerSecond = dataPackets / 2;
   }
 }
+
+const currentDataAgeMs = 2000;
+
+String dataStalenessLabel(int? ageMs) {
+  if (ageMs == null) return 'No data';
+  if (ageMs < 0) return 'Upcoming';
+  if (ageMs <= currentDataAgeMs) return 'Current';
+  return '${ageMs ~/ 1000} s ago';
+}

@@ -9,6 +9,7 @@ import '../screens/tile_leaf_scope.dart';
 import '../../theme/app_colors.dart';
 import '../components/centered_stat.dart';
 import '../components/waiting_for_data.dart';
+import 'shared/vehicle_data_tooltip.dart';
 
 /// Nose-cone lock state in the centred tile language: big padlock icon +
 /// label, centred both ways. Locked green, unlocked red.
@@ -45,24 +46,28 @@ class NoseconeTile extends ConsumerWidget {
         ? (AppColors.success, Icons.lock, 'LOCKED')
         : (AppColors.destructive, Icons.lock_open, 'UNLOCKED');
 
-    return Center(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // Very short tiles drop the label — the icon alone reads clearly.
-          if (constraints.maxHeight.isFinite && constraints.maxHeight < 80) {
-            return Icon(icon, size: 30, color: color);
-          }
-          // Small tiles shrink the icon instead of clipping.
-          final iconSize = constraints.maxHeight < 90 ? 26.0 : 44.0;
-          return CenteredValue(
-            icon: icon,
-            iconSize: iconSize,
-            value: label,
-            valueColor: color,
-            valueSize: 11,
-            microValue: true,
-          );
-        },
+    return VehicleDataTooltip(
+      vehicle: vehicle,
+      fields: const {TelemetryField.fsm},
+      child: Center(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Very short tiles drop the label — the icon alone reads clearly.
+            if (constraints.maxHeight.isFinite && constraints.maxHeight < 80) {
+              return Icon(icon, size: 30, color: color);
+            }
+            // Small tiles shrink the icon instead of clipping.
+            final iconSize = constraints.maxHeight < 90 ? 26.0 : 44.0;
+            return CenteredValue(
+              icon: icon,
+              iconSize: iconSize,
+              value: label,
+              valueColor: color,
+              valueSize: 11,
+              microValue: true,
+            );
+          },
+        ),
       ),
     );
   }

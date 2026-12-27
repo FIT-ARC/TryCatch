@@ -74,7 +74,6 @@ class _ChannelHealthTileState extends ConsumerState<ChannelHealthTile> {
     if (!connected && !widget.showDisconnected) {
       return const Center(
         child: WaitingForData(
-          compact: true,
           hint: 'Connect a port to scan, or replay a flight',
         ),
       );
@@ -238,7 +237,7 @@ class _RateChart extends StatelessWidget {
     final points = series.slice(nowMs - _windowMs, nowMs);
 
     if (points.length < 2 && !showEmptyAxes) {
-      return const Center(child: WaitingForData(compact: true));
+      return const Center(child: WaitingForData());
     }
 
     List<FlSpot> spots(double Function(RateSample) pick) => [
@@ -302,7 +301,7 @@ class _ReplayChart extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (profile.length < 2) {
-      return const Center(child: WaitingForData(compact: true));
+      return const Center(child: WaitingForData());
     }
 
     List<FlSpot> spots(

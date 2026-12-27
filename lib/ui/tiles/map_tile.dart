@@ -2,7 +2,8 @@ import 'dart:math' as math;
 
 import '../../foundation/time/time_series.dart';
 
-import 'package:serial/serial.dart' show TelemetryField, TelemetryFrame;
+import 'package:serial/serial.dart'
+    show TelemetryField, TelemetryFrame, Vehicle;
 
 import '../../foundation/time/decimation.dart';
 
@@ -19,6 +20,7 @@ import '../../theme/app_colors.dart';
 import '../components/tool_button.dart';
 import './shared/camera_gestures.dart';
 import './shared/map_tiles.dart';
+import './shared/vehicle_data_tooltip.dart';
 import './shared/tile_io.dart' show satelliteAttribution, streetAttribution;
 
 /// Flight map: launch site, GPS track + live fix, dead-reckoning track + live
@@ -354,7 +356,7 @@ class _TrackPolylines extends ConsumerWidget {
 }
 
 /// Live position markers (GPS fix + dead reckoning estimate). Same rebuild
-/// [_TrackPolylines]; marker widgets are cheap and carry no tooltips.
+/// [_TrackPolylines].
 class _LiveMarkers extends ConsumerWidget {
   const _LiveMarkers();
 
@@ -371,7 +373,7 @@ class _LiveMarkers extends ConsumerWidget {
       for (final vehicle in vehicles.skip(1))
         if (vehicle.properties.contains(TelemetryField.gpsPosition))
           (
-            color: Color(vehicle.colorArgb),
+            vehicle: vehicle,
             latest: ref.watch(vehicleFramesProvider(vehicle.id)).lastOrNull,
           ),
     ];
@@ -400,41 +402,48 @@ class _LiveMarkers extends ConsumerWidget {
             point: deadReckoningPoint,
             width: 16,
             height: 16,
-            child: Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: AppColors.seriesDeadReckoning,
-                  width: 2.5,
+            child: VehicleDataTooltip(
+              vehicle: vehicles.first,
+              fields: const {TelemetryField.gpsPosition},
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: AppColors.seriesDeadReckoning,
+                    width: 2.5,
+                  ),
                 ),
               ),
             ),
           ),
-        if (gpsPoint != null)
-          _gpsMarker(gpsPoint, Color(vehicles.first.colorArgb)),
+        if (gpsPoint != null) _gpsMarker(gpsPoint, vehicles.first),
         for (final track in secondary)
           if (track.latest case final frame? when frame.gpsHasFix)
-            _gpsMarker(LatLng(frame.latitude, frame.longitude), track.color),
+            _gpsMarker(LatLng(frame.latitude, frame.longitude), track.vehicle),
       ],
     );
   }
 }
 
-Marker _gpsMarker(LatLng point, Color color) => Marker(
+Marker _gpsMarker(LatLng point, Vehicle vehicle) => Marker(
   point: point,
   width: 16,
   height: 16,
-  child: Container(
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      color: color,
-      border: Border.all(color: AppColors.fixedWhite, width: 2),
-      boxShadow: [
-        BoxShadow(
-          color: AppColors.fixedBlack.withValues(alpha: 0.3),
-          blurRadius: 4,
-        ),
-      ],
+  child: VehicleDataTooltip(
+    vehicle: vehicle,
+    fields: const {TelemetryField.gpsPosition},
+    child: Container(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Color(vehicle.colorArgb),
+        border: Border.all(color: AppColors.fixedWhite, width: 2),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.fixedBlack.withValues(alpha: 0.3),
+            blurRadius: 4,
+          ),
+        ],
+      ),
     ),
   ),
 );

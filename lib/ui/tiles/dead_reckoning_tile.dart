@@ -1,3 +1,4 @@
+import 'shared/vehicle_data_tooltip.dart';
 import '../../state/connector_provider.dart';
 
 import 'package:dead_reckoning/dead_reckoning.dart';
@@ -123,7 +124,8 @@ class DeadReckoningTile extends ConsumerWidget {
         position,
         nowMs,
         site,
-        vehicle: panels.length > 1 ? panel.vehicle : null,
+        vehicle: panel.vehicle,
+        showVehicle: panels.length > 1,
       );
     }
 
@@ -142,7 +144,8 @@ class DeadReckoningTile extends ConsumerWidget {
     DeadReckoningPosition? deadReckoning,
     int nowMs,
     LaunchSite? site, {
-    Vehicle? vehicle,
+    required Vehicle vehicle,
+    required bool showVehicle,
   }) {
     if (latest == null) {
       return Center(child: WaitingForData());
@@ -221,31 +224,38 @@ class DeadReckoningTile extends ConsumerWidget {
             deadReckoningAlt,
           );
 
-    return PositionReadout(
-      vehicleName: vehicle?.node.name,
-      vehicleColor: vehicle == null ? null : Color(vehicle.colorArgb),
-      coords: formatLatLon(deadReckoning.latitude, deadReckoning.longitude),
-      copyText: formatLatLonPlain(
-        deadReckoning.latitude,
-        deadReckoning.longitude,
-      ),
-      qrLatitude: deadReckoning.latitude,
-      qrLongitude: deadReckoning.longitude,
-      qrTitle: 'Dead reckoning',
-      details: [
-        (text: 'Altitude ${formatAltitudeM(deadReckoningAlt)}', tooltip: null),
-        if (drift != null)
+    return VehicleDataTooltip(
+      vehicle: vehicle,
+      sampleMs: lastFix?.receivedAtMs,
+      child: PositionReadout(
+        vehicleName: showVehicle ? vehicle.node.name : null,
+        vehicleColor: showVehicle ? Color(vehicle.colorArgb) : null,
+        coords: formatLatLon(deadReckoning.latitude, deadReckoning.longitude),
+        copyText: formatLatLonPlain(
+          deadReckoning.latitude,
+          deadReckoning.longitude,
+        ),
+        qrLatitude: deadReckoning.latitude,
+        qrLongitude: deadReckoning.longitude,
+        qrTitle: 'Dead reckoning',
+        details: [
           (
-            text: 'Drift ${formatDistanceM(drift)}',
-            tooltip: 'Horizontal distance from the launch site',
+            text: 'Altitude ${formatAltitudeM(deadReckoningAlt)}',
+            tooltip: null,
           ),
-      ],
-      footer: travelled == null
-          ? null
-          : (
-              text: '${formatDistanceM(travelled)} from last known position',
-              tooltip: '3D distance from the last GPS fix, altitude included',
+          if (drift != null)
+            (
+              text: 'Drift ${formatDistanceM(drift)}',
+              tooltip: 'Horizontal distance from the launch site',
             ),
+        ],
+        footer: travelled == null
+            ? null
+            : (
+                text: '${formatDistanceM(travelled)} from last known position',
+                tooltip: '3D distance from the last GPS fix, altitude included',
+              ),
+      ),
     );
   }
 }

@@ -8,35 +8,52 @@ import '../../components/centered_stat.dart';
 import '../../components/connector_gate.dart';
 import '../../components/waiting_for_data.dart';
 
-typedef VehicleReadout = ({Vehicle vehicle, String? value});
+import 'vehicle_data_tooltip.dart';
+
+typedef VehicleReadout = ({
+  Vehicle vehicle,
+  String? value,
+  Set<TelemetryField> fields,
+  int? sampleMs,
+});
 
 class VehicleValues extends StatelessWidget {
   final List<VehicleReadout> readouts;
   final Color? color;
+  final bool showTooltip;
 
-  const VehicleValues({super.key, required this.readouts, this.color});
+  const VehicleValues({
+    super.key,
+    required this.readouts,
+    this.color,
+    this.showTooltip = true,
+  });
 
   @override
   Widget build(BuildContext context) {
-    if (readouts.length == 1) {
-      final value = readouts.single.value;
-      return Center(
-        child: value == null
-            ? const WaitingForData(compact: true)
-            : CenteredValue(value: value, valueColor: color),
-      );
-    }
+    if (readouts.length == 1) return _readout(readouts.single, single: true);
     return Row(
       children: [
         for (final readout in readouts)
-          Expanded(
-            child: CenteredValue(
-              value: readout.value ?? '—',
-              valueColor: Color(readout.vehicle.colorArgb),
-              sublabel: readout.vehicle.node.name,
-            ),
-          ),
+          Expanded(child: _readout(readout, single: false)),
       ],
+    );
+  }
+
+  Widget _readout(VehicleReadout readout, {required bool single}) {
+    final value = readout.value;
+    if (value == null) return const Center(child: WaitingForData());
+    final content = CenteredValue(
+      value: value,
+      valueColor: single ? color : Color(readout.vehicle.colorArgb),
+      sublabel: single ? null : readout.vehicle.node.name,
+    );
+    if (!showTooltip) return content;
+    return VehicleDataTooltip(
+      vehicle: readout.vehicle,
+      fields: readout.fields,
+      sampleMs: readout.sampleMs,
+      child: content,
     );
   }
 }
@@ -65,6 +82,13 @@ class VehiclePropertyValue extends ConsumerWidget {
       final frame = frames.isEmpty ? null : frames.newest(0);
       readouts.add((
         vehicle: vehicle,
+        fields: {
+          for (final field in fields)
+            if (vehicle.properties.contains(field) &&
+                (frame?.hasValue(field) ?? false))
+              field,
+        },
+        sampleMs: null,
         value: frame == null ? null : format(vehicle, frame),
       ));
     }

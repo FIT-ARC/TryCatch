@@ -1,3 +1,7 @@
+import 'package:serial/serial.dart';
+
+import 'shared/vehicle_data_tooltip.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -58,14 +62,18 @@ class _OnboardCameraTileState extends ConsumerState<OnboardCameraTile>
         if (terrainLoading) satelliteLoadingOverlay(),
         if (terrain != null) satelliteAttributionOverlay(),
       ],
-      child: FlightGpuView(
-        scene: _smoother.apply(resolved.scene),
-        lens: OnboardLens(spinDeg: _spinDeg),
-        terrain: terrain,
-        meshes: terrainMeshes,
-        anchor: resolved.anchor,
-        showAirframe: false,
-        vignette: true,
+      child: VehicleDataTooltip(
+        vehicle: vehicle,
+        fields: const {TelemetryField.gpsPosition, TelemetryField.attitude},
+        child: FlightGpuView(
+          scene: _smoother.apply(resolved.scene),
+          lens: OnboardLens(spinDeg: _spinDeg),
+          terrain: terrain,
+          meshes: terrainMeshes,
+          anchor: resolved.anchor,
+          showAirframe: false,
+          vignette: true,
+        ),
       ),
     );
   }

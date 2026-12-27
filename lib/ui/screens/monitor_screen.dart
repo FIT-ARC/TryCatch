@@ -96,6 +96,7 @@ class _MonitorScreenState extends ConsumerState<MonitorScreen> {
                 mission: mission,
                 health: health,
                 nowMs: nowMs,
+                replaying: replay.isActive,
               ),
             ),
           ),
@@ -649,11 +650,13 @@ class _VehicleTables extends StatelessWidget {
   final Mission mission;
   final MissionHealth health;
   final int nowMs;
+  final bool replaying;
 
   const _VehicleTables({
     required this.mission,
     required this.health,
     required this.nowMs,
+    required this.replaying,
   });
 
   @override
@@ -698,7 +701,7 @@ class _VehicleTables extends StatelessWidget {
     final id = (vehicleId: vehicle.id, property: property);
     final timestamp = health.updatedAt[id];
     final age = timestamp == null ? null : nowMs - timestamp;
-    final current = age != null && age <= 2000;
+    final current = age != null && age >= 0 && age <= currentDataAgeMs;
     final color = !supported
         ? AppColors.mutedForeground
         : current
@@ -708,16 +711,14 @@ class _VehicleTables extends StatelessWidget {
         : Color.lerp(
             AppColors.warning,
             AppColors.destructive,
-            ((age - 2000) / 28000).clamp(0.0, 1.0),
+            ((age - currentDataAgeMs) / 28000).clamp(0.0, 1.0),
           )!;
     return Tooltip(
       message: !supported
           ? 'Unavailable'
-          : current
-          ? 'Current'
-          : age == null
-          ? 'No data'
-          : '${age ~/ 1000} s ago',
+          : replaying && age != null && !current
+          ? 'Stale'
+          : dataStalenessLabel(age),
       child: TweenAnimationBuilder<Color?>(
         tween: ColorTween(end: color),
         duration: const Duration(milliseconds: 180),

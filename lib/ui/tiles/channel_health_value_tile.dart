@@ -47,7 +47,6 @@ class ChannelHealthValueTile extends ConsumerWidget {
     if (!connected) {
       return const Center(
         child: WaitingForData(
-          compact: true,
           hint: 'Connect a port to scan, or replay a flight',
         ),
       );
@@ -55,7 +54,7 @@ class ChannelHealthValueTile extends ConsumerWidget {
 
     final latest = series.latest;
     if (latest == null) {
-      return const Center(child: WaitingForData(compact: true));
+      return const Center(child: WaitingForData());
     }
     final verdict = verdictFor(latest.unmatchedBps);
     return Center(

@@ -105,6 +105,7 @@ class _Flight3dSatelliteWidgetState extends ConsumerState<Flight3dSatelliteTile>
         scene: scene,
         primaryColorArgb: mission.vehicles.first.colorArgb,
         vehicleTracks: tracks,
+        vehicles: mission.vehicles,
         showAirframe: resolved != null,
         lens: OrbitLens(
           mode: mode,

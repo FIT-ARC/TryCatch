@@ -225,32 +225,18 @@ class _CommandRow extends ConsumerWidget {
         ],
       ),
     );
-    final hex = [
-      for (final b in command.bytes.take(4))
-        b.toRadixString(16).padLeft(2, '0'),
-    ].join(' ');
-    if (!replaying) {
-      return Tooltip(
-        message: '${description.subtitle} ($hex)',
-        waitDuration: const Duration(milliseconds: 500),
-        child: content,
-      );
-    }
+    if (!replaying) return content;
     final isLoading = ref.watch(replayProvider.select((s) => s.isLoading));
     final durationMs = ref.watch(replayProvider.select((s) => s.durationMs));
     final target = durationMs == null
         ? positionMs
         : positionMs.clamp(0, durationMs);
-    return Tooltip(
-      message:
-          '${description.label} at ${formatMinSec(positionMs)} — tap to seek',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: isLoading
-            ? null
-            : () => ref.read(replayProvider.notifier).seek(target),
-        child: MouseRegion(cursor: SystemMouseCursors.click, child: content),
-      ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: isLoading
+          ? null
+          : () => ref.read(replayProvider.notifier).seek(target),
+      child: MouseRegion(cursor: SystemMouseCursors.click, child: content),
     );
   }
 }

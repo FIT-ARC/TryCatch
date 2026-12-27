@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,6 +106,30 @@ void main() {
       await tester.tap(find.text('Apogee'));
       await tester.pump();
       expect(stub.sought, 2000);
+    });
+
+    testWidgets('replay hover shows no tooltip', (tester) async {
+      final replay = _StubReplay(
+        ReplayState(
+          filePath: 'flight.bin',
+          positionMs: 4500,
+          durationMs: 5000,
+          frames: [
+            TelemetryFrame(receivedAtMs: 0, fsmStateId: FsmState.armed.id),
+            TelemetryFrame(receivedAtMs: 1000, fsmStateId: FsmState.ascent.id),
+          ],
+        ),
+      );
+      await pumpTile(tester, store: _ReplayStore.new, replay: () => replay);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(find.text('Launch')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.byType(Tooltip), findsNothing);
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('replay without transitions explains itself', (tester) async {

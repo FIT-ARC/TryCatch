@@ -106,6 +106,7 @@ class _Flight3dWidgetState extends ConsumerState<Flight3dTile>
         scene: scene,
         primaryColorArgb: mission.vehicles.first.colorArgb,
         vehicleTracks: tracks,
+        vehicles: mission.vehicles,
         showAirframe: primary != null,
         lens: OrbitLens(
           mode: mode,

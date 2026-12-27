@@ -972,8 +972,7 @@ class _TimeSeriesPlotState<T> extends ConsumerState<_TimeSeriesPlot<T>> {
                     ),
                     duration: Duration.zero,
                   ),
-                  if (samples.isEmpty)
-                    const Center(child: WaitingForData(compact: true)),
+                  if (samples.isEmpty) const Center(child: WaitingForData()),
                 ],
               ),
             ),
