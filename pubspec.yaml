@@ -37,6 +37,7 @@ dependencies:
         path: packages/dead_reckoning
     qr_flutter: ^4.1.0
     flutter_scene: ^0.25.1
+    file_selector: ^1.1.0
 
 dev_dependencies:
     flutter_test:

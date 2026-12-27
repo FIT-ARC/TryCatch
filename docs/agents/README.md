@@ -71,6 +71,8 @@
   `flight_trim.dart`) is the only entry UI/state may use. Never import
   `FileParser` / `readRecordingChunks` / `decodeRecordingFrames`
   outside `services/`.
+* Recording exports use repository decoding and write sparse CSV packet rows or
+  full-flight SVG charts off the UI isolate.
 * Publish active recording status only after the recorder has flushed the
   provisional header. Keep the sink unavailable to telemetry during startup.
 

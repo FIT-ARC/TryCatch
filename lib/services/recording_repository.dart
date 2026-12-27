@@ -32,12 +32,29 @@ abstract final class RecordingRepository {
   static Future<LoadedRecording?> loadReplay(String path) =>
       _decodes.run(() => Isolate.run(() => _loadReplay(path)));
 
-  static Future<LoadedRecording?> _loadReplay(String path) async {
+  /// Export can decode legacy recordings without a launch reference.
+  static Future<LoadedRecording?> loadForExport(
+    RecordingRevision revision,
+  ) async {
+    final bytes = revision.bundled ? await readAssetBytes(revision.path) : null;
+    return _decodes.run(
+      () => Isolate.run(
+        () => bytes == null
+            ? _loadReplay(revision.path, requireLaunch: false)
+            : _decodeAsset(bytes, requireLaunch: false),
+      ),
+    );
+  }
+
+  static Future<LoadedRecording?> _loadReplay(
+    String path, {
+    bool requireLaunch = true,
+  }) async {
     final header = await tryReadRecordingHeader(path);
     if (header == null) return null;
     final connector = connectorById(header.connectorId);
     if (connector == null) return null;
-    if (header.launchRef == null) return null;
+    if (requireLaunch && header.launchRef == null) return null;
     final chunks = await readRecordingChunks(path);
     if (chunks.isEmpty) return null;
     final commands = await readRecordingCommands(path);
@@ -50,11 +67,16 @@ abstract final class RecordingRepository {
     return _decodes.run(() => Isolate.run(() => _decodeAsset(bytes)));
   }
 
-  static LoadedRecording? _decodeAsset(Uint8List bytes) {
+  static LoadedRecording? _decodeAsset(
+    Uint8List bytes, {
+    bool requireLaunch = true,
+  }) {
     final data = decodeRecordingBytes(bytes);
     if (data == null) return null;
     final connector = connectorById(data.header.connectorId);
-    if (connector == null || data.header.launchRef == null) return null;
+    if (connector == null || (requireLaunch && data.header.launchRef == null)) {
+      return null;
+    }
     return _assemble(data.header, connector, data.chunks, data.commands);
   }
 

@@ -13,6 +13,7 @@ import '../components/app_card.dart';
 import '../tiles/shared/map_tiles.dart';
 import './orbit_preview.dart';
 import './recording_info.dart';
+import './recording_export_dialog.dart';
 
 class RecordingCard extends ConsumerStatefulWidget {
   final RecordingInfo info;
@@ -141,9 +142,6 @@ class RecordingCardState extends ConsumerState<RecordingCard> {
         fileSite != null && !isLaunchSiteSaved(presets, fileSite);
     final canTrim =
         !bundled && info.durationMs != null && info.durationMs! > 2000;
-    // Bundled samples are read-only: rename/trim/delete are not offered, so
-    // the menu collapses to "Extract site" (or hides entirely).
-    final showMenu = !bundled || showExtractSite;
     final stats = <String>[
       if (info.durationMs != null) formatMinSec(info.durationMs!),
       if (info.packets != null) '${info.packets} packets',
@@ -193,79 +191,96 @@ class RecordingCardState extends ConsumerState<RecordingCard> {
                   ],
                 ),
               ),
-              if (showMenu)
-                PopupMenuButton<String>(
-                  tooltip: 'Recording actions',
-                  iconSize: 18,
-                  onSelected: (value) {
-                    switch (value) {
-                      case 'trim':
-                        widget.onTrim();
-                      case 'rename':
-                        _rename();
-                      case 'extract':
-                        final site = fileSite;
-                        if (site != null) _saveLaunchSite(site);
-                      case 'delete':
-                        widget.onDelete();
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    if (!bundled) ...[
-                      const PopupMenuItem(
-                        value: 'rename',
-                        child: Row(
-                          children: [
-                            Icon(Icons.drive_file_rename_outline, size: 16),
-                            SizedBox(width: 8),
-                            Text('Rename'),
-                          ],
-                        ),
+              PopupMenuButton<String>(
+                tooltip: 'Recording actions',
+                iconSize: 18,
+                onSelected: (value) {
+                  switch (value) {
+                    case 'export':
+                      showDialog<void>(
+                        context: context,
+                        barrierDismissible: false,
+                        builder: (context) => RecordingExportDialog(info: info),
+                      );
+                    case 'trim':
+                      widget.onTrim();
+                    case 'rename':
+                      _rename();
+                    case 'extract':
+                      final site = fileSite;
+                      if (site != null) _saveLaunchSite(site);
+                    case 'delete':
+                      widget.onDelete();
+                  }
+                },
+                itemBuilder: (context) => [
+                  if (!bundled) ...[
+                    const PopupMenuItem(
+                      value: 'rename',
+                      child: Row(
+                        children: [
+                          Icon(Icons.drive_file_rename_outline, size: 16),
+                          SizedBox(width: 8),
+                          Text('Rename'),
+                        ],
                       ),
-                      PopupMenuItem(
-                        value: 'trim',
-                        enabled: canTrim,
-                        child: const Row(
-                          children: [
-                            Icon(Icons.content_cut_outlined, size: 16),
-                            SizedBox(width: 8),
-                            Text('Trim'),
-                          ],
-                        ),
-                      ),
-                    ],
-                    if (showExtractSite)
-                      PopupMenuItem(
-                        value: 'extract',
-                        enabled: !_savingSite,
-                        child: Row(
-                          children: [
-                            const Icon(Icons.pin_drop_outlined, size: 16),
-                            const SizedBox(width: 8),
-                            Text(_savingSite ? 'Saving…' : 'Extract site'),
-                          ],
-                        ),
-                      ),
-                    if (!bundled)
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.delete_outline,
-                              size: 16,
-                              color: AppColors.destructive,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Delete',
-                              style: TextStyle(color: AppColors.destructive),
-                            ),
-                          ],
-                        ),
-                      ),
+                    ),
                   ],
-                ),
+                  const PopupMenuItem(
+                    value: 'export',
+                    child: Row(
+                      children: [
+                        Icon(Icons.download_outlined, size: 16),
+                        SizedBox(width: 8),
+                        Text('Export'),
+                      ],
+                    ),
+                  ),
+                  if (!bundled) ...[
+                    PopupMenuItem(
+                      value: 'trim',
+                      enabled: canTrim,
+                      child: const Row(
+                        children: [
+                          Icon(Icons.content_cut_outlined, size: 16),
+                          SizedBox(width: 8),
+                          Text('Trim'),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (!bundled)
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.delete_outline,
+                            size: 16,
+                            color: AppColors.destructive,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Delete',
+                            style: TextStyle(color: AppColors.destructive),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (showExtractSite)
+                    PopupMenuItem(
+                      value: 'extract',
+                      enabled: !_savingSite,
+                      child: Row(
+                        children: [
+                          const Icon(Icons.pin_drop_outlined, size: 16),
+                          const SizedBox(width: 8),
+                          Text(_savingSite ? 'Saving…' : 'Extract site'),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 6),
