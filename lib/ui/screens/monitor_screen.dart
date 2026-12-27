@@ -277,7 +277,11 @@ class _NetworkTopologyState extends State<NetworkTopology> {
           );
         }
         if (links.size.height > viewport.height) {
-          surface = SingleChildScrollView(child: surface);
+          surface = ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context)
+                .copyWith(scrollbars: false),
+            child: SingleChildScrollView(child: surface),
+          );
         }
         return surface;
       },

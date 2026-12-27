@@ -100,6 +100,7 @@ class FlightAnalysisScreen extends ConsumerWidget {
             flex: 1,
             child: AppCard(
               title: 'Satellite flight view',
+              padding: EdgeInsets.zero,
               fillChild: true,
               child: Flight3dSatelliteTile(),
             ),
